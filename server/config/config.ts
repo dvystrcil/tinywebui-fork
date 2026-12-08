@@ -12,6 +12,7 @@ import { serveProblems, type ServeSpec } from '../mcp_serve.ts';
 import { hiddenToolsProblems } from '../mcp_hidden.ts';
 import { timeoutProblems } from '../mcp_timeout.ts';
 import { TINYCONTEXT, TINYSEARCH } from './bundled.ts';
+import type { ContextTool } from '../chat/context_tools.ts';
 
 export type AuthMode = 'local' | 'multiuser' | 'trusted-header';
 export type { ToolApproval };
@@ -44,6 +45,8 @@ export interface Config {
   models: ModelEntry[];
   connectors: Connector[];
   systemPrompt: string;
+  /** The model entry's context tools for this turn (ModelEntry.context); never set globally. */
+  context?: ContextTool[];
   temperature: number | null;
   maxTokens: number | null;
   maxToolRounds: number;

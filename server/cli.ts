@@ -532,6 +532,20 @@ export function configSchema() {
       tags: { type: 'array', items: { enum: LEGACY_TAGS }, uniqueItems: true, description: 'Older form of images/tools: listed tags without vision mean images off.' },
       systemPrompt: { type: 'string', description: 'Replaces the top-level systemPrompt for this model.' },
       systemPromptAppend: { type: 'string', description: 'Text appended to the resolved systemPrompt (this model\'s own, else the top-level one) after a blank line, instead of replacing it. A role\'s systemPrompt still replaces the whole prompt.' },
+      context: {
+        type: 'array',
+        description: 'Read-only MCP tools called before the model\'s first round of each turn; each result is sent with the latest user message, not stored (tinywebui-fork#24). A failure, or a tool not declared read-only, skips that block with a notice.',
+        items: {
+          type: 'object', additionalProperties: false, required: ['tool'],
+          properties: {
+            tool: { type: 'string', description: 'Flat tool name, <server>__<tool>. Called with args plus query (the latest user message) and userText (the user messages, newest first).' },
+            label: { type: 'string', description: 'What the notice calls it.' },
+            header: { type: 'string', description: 'Text put above the result.' },
+            args: { type: 'object', description: 'Sent with every call.' },
+            maxChars: { type: 'integer', minimum: 1, description: 'Most characters of the result sent on (default 16000).' }
+          }
+        }
+      },
       temperature: num,
       maxTokens: num,
       maxToolRounds: { type: 'integer', minimum: 0 },

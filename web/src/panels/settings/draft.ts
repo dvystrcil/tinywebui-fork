@@ -65,6 +65,8 @@ export type ModelDraft = {
   mcpServers: string[] | null,
   /** Carried through a save as it came, like mcpServers: the page has no field for it yet (tinywebui-fork#7). */
   systemPromptAppend: string | null,
+  /** Carried through a save as it came, like systemPromptAppend (tinywebui-fork#24). */
+  context: ModelEntryView['context'] | null,
   overrides: Record<string, string>,
   thinking: { level: string, send: string, picks: string[] }
 };
@@ -103,6 +105,7 @@ export function modelDraft(m: Partial<ModelEntryView> = {}): ModelDraft {
     tools: m.tools !== false,
     mcpServers: Array.isArray(m.mcpServers) ? [...m.mcpServers] : null,
     systemPromptAppend: typeof m.systemPromptAppend === 'string' ? m.systemPromptAppend : null,
+    context: Array.isArray(m.context) ? structuredClone(m.context) : null,
     overrides,
     // A model without thinking settings starts with Default ticked, so offering
     // a level keeps it; a saved fixed level (no choices) stays fixed.
@@ -183,6 +186,7 @@ function readModel(m: ModelDraft) {
   if (!m.tools) out.tools = false;
   if (m.mcpServers) out.mcpServers = [...m.mcpServers];
   if (m.systemPromptAppend != null) out.systemPromptAppend = m.systemPromptAppend;
+  if (m.context) out.context = structuredClone(m.context);
   if (!m.enabled) out.enabled = false;
   for (const spec of OVERRIDES) {
     const raw = text(m.overrides[spec.key]).trim();
