@@ -94,6 +94,8 @@ export interface ModelEntryView {
   systemPrompt?: string;
   /** Added after the resolved systemPrompt instead of replacing it (config/models.ts). */
   systemPromptAppend?: string;
+  /** Context tools (server/chat/context_tools.ts); the page carries them through a save unread. */
+  context?: { tool: string; label?: string; header?: string; args?: Record<string, unknown>; maxChars?: number }[];
   temperature?: number | null;
   maxTokens?: number | null;
   maxToolRounds?: number;

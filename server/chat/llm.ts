@@ -8,6 +8,7 @@ import type { McpHub } from '../mcp.ts';
 import type { AskOutcome, AskRequest } from '../tools/types.ts';
 import type { ChatMessage, Emit, ReasoningDetail, RequestBody, ToolCall, ToolDef, Usage } from '../harness/types.ts';
 import { toolExecutor, type Approve, type Hooks } from './tool_executor.ts';
+import { gatherContext, injectContext } from './context_tools.ts';
 import { ASK_USER } from '../tools/ask_tool.ts';
 import { openTasksNote } from '../tools/task_tool.ts';
 import { runAgentLoop, runHooks } from '../harness/agent.ts';
@@ -218,10 +219,16 @@ export async function runChat({
   // the chat record, so it is the owner the route already authorised and not
   // anything the caller, the browser or the model could name.
   const userId = store.chats.get(chatId, ALL_USERS)?.user_id ?? null;
+  // The entry's context tools (context_tools.ts), once per turn, before the
+  // first round: every round of this turn then sends the same block.
+  const contextBlocks = await gatherContext({
+    list: cfg.context, hub, rows, emit, signal,
+    ctx: { store, chatId, userId, budget: cfg.expandCharBudget || 8000, unattended, askUser: null }
+  });
   const tools_ = toolExecutor({ cfg, chatId, userId, store, hub, offered: tools.map((t) => t.function.name), emit, unattended, approve, askUser, footer: (round) => budgetFooter(round, maxRounds) + openTasksNote(store.chats.listTasks(chatId)), hooks, signal });
   const saved: { assistant: AssistantMessage; seq: number }[] = [];
   const appended = await runAgentLoop<AssistantMessage, NewMessage>({
-    messages: working,
+    messages: injectContext(working, contextBlocks),
     maxRounds,
     signal,
     runtime: {
