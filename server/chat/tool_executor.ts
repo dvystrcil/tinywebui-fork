@@ -13,11 +13,20 @@ import { declinedResult } from '../../shared/declined.ts';
 /** What a tool hook is handed (see the lifecycle hooks in harness/agent.js). */
 export interface CallContext { name: string; args: ToolArgs; call: ToolCall; round: number; signal?: AbortSignal }
 export interface TurnContext { round: number; assistant: ChatMessage; results: Delivered<StoredToolMessage>[]; signal?: AbortSignal }
+/**
+ * The run's final answer, once the model has stopped calling tools. `turn` is
+ * every message the run appended (assistant rounds with their tool calls, tool
+ * results, steering input), the answer last; `context` the context tools'
+ * blocks sent with the user's message.
+ */
+export interface AnswerContext { answer: string; turn: NewMessage[]; context: string[]; signal?: AbortSignal }
 
 export interface Hooks {
   beforeToolCall?: Hook<CallContext, { block?: unknown }>[];
   afterToolCall?: Hook<CallContext & { result: unknown }, { result?: unknown; stop?: boolean }>[];
   afterTurn?: Hook<TurnContext, { stop?: boolean }>[];
+  /** `{ append }` adds text to the end of the answer: stored, streamed and handed back. */
+  afterAnswer?: Hook<AnswerContext, { append?: string }>[];
 }
 
 export type ApprovalDecision = 'allow' | 'always' | 'deny';

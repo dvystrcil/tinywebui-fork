@@ -69,6 +69,8 @@ export type ModelDraft = {
   context: ModelEntryView['context'] | null,
   /** Carried through a save as it came, like context (tinywebui-fork#24). */
   after: ModelEntryView['after'] | null,
+  /** Carried through a save as it came, like context (tinywebui-fork#38). */
+  claimGroundingVerifier: ModelEntryView['claimGroundingVerifier'] | null,
   overrides: Record<string, string>,
   thinking: { level: string, send: string, picks: string[] }
 };
@@ -109,6 +111,7 @@ export function modelDraft(m: Partial<ModelEntryView> = {}): ModelDraft {
     systemPromptAppend: typeof m.systemPromptAppend === 'string' ? m.systemPromptAppend : null,
     context: Array.isArray(m.context) ? structuredClone(m.context) : null,
     after: Array.isArray(m.after) ? structuredClone(m.after) : null,
+    claimGroundingVerifier: m.claimGroundingVerifier && typeof m.claimGroundingVerifier === 'object' ? structuredClone(m.claimGroundingVerifier) : null,
     overrides,
     // A model without thinking settings starts with Default ticked, so offering
     // a level keeps it; a saved fixed level (no choices) stays fixed.
@@ -191,6 +194,7 @@ function readModel(m: ModelDraft) {
   if (m.systemPromptAppend != null) out.systemPromptAppend = m.systemPromptAppend;
   if (m.context) out.context = structuredClone(m.context);
   if (m.after) out.after = structuredClone(m.after);
+  if (m.claimGroundingVerifier) out.claimGroundingVerifier = structuredClone(m.claimGroundingVerifier);
   if (!m.enabled) out.enabled = false;
   for (const spec of OVERRIDES) {
     const raw = text(m.overrides[spec.key]).trim();

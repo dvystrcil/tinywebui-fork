@@ -98,6 +98,8 @@ export interface ModelEntryView {
   context?: { tool: string; label?: string; header?: string; args?: Record<string, unknown>; maxChars?: number }[];
   /** After tools (server/chat/after_tools.ts); the page carries them through a save unread. */
   after?: { when: string; call: string; label?: string; args?: Record<string, unknown> }[];
+  /** Claim grounding verifier (server/chat/claim_grounding.ts); the page carries it through a save unread. */
+  claimGroundingVerifier?: { enabled?: boolean; judgeModel: string; timeoutSeconds?: number; maxEvidenceChars?: number; maxAnswerChars?: number };
   temperature?: number | null;
   maxTokens?: number | null;
   maxToolRounds?: number;

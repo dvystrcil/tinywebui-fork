@@ -148,6 +148,40 @@
               }
             }
           },
+          "claimGroundingVerifier": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "judgeModel"
+            ],
+            "description": "After an answer from a turn that made tool calls, a judge model lists the claims the tool data does not support, and an \"Unverified claims\" note is appended to the answer (tinywebui-fork#38). Unset: off. A judge failure or timeout leaves the answer as it was.",
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "description": "false: keep the settings, skip the check. Default true."
+              },
+              "judgeModel": {
+                "type": "string",
+                "description": "Catalog id of the judge model (may be a disabled entry). Use a different model from this one."
+              },
+              "timeoutSeconds": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 600,
+                "description": "Longest the turn waits on the judge (default 120)."
+              },
+              "maxEvidenceChars": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Most characters of tool data sent to the judge (default 200000)."
+              },
+              "maxAnswerChars": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Most characters of the answer sent to the judge (default 6000)."
+              }
+            }
+          },
           "temperature": {
             "type": [
               "number",
@@ -382,6 +416,40 @@
                         "type": "object",
                         "description": "Sent with every call."
                       }
+                    }
+                  }
+                },
+                "claimGroundingVerifier": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "judgeModel"
+                  ],
+                  "description": "After an answer from a turn that made tool calls, a judge model lists the claims the tool data does not support, and an \"Unverified claims\" note is appended to the answer (tinywebui-fork#38). Unset: off. A judge failure or timeout leaves the answer as it was.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "false: keep the settings, skip the check. Default true."
+                    },
+                    "judgeModel": {
+                      "type": "string",
+                      "description": "Catalog id of the judge model (may be a disabled entry). Use a different model from this one."
+                    },
+                    "timeoutSeconds": {
+                      "type": "number",
+                      "exclusiveMinimum": 0,
+                      "maximum": 600,
+                      "description": "Longest the turn waits on the judge (default 120)."
+                    },
+                    "maxEvidenceChars": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Most characters of tool data sent to the judge (default 200000)."
+                    },
+                    "maxAnswerChars": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Most characters of the answer sent to the judge (default 6000)."
                     }
                   }
                 },
