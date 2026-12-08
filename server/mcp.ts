@@ -17,7 +17,7 @@ import type { McpServerStatus } from '../shared/api.ts';
 import { DISCOVERY_PRINCIPAL, identityProblems, type IdentityClaim } from './access/mcp_identity.ts';
 import { MANIFEST_MIME } from './management.ts';
 import { launchServed, serveProblems, type Served, type ServeSpec } from './mcp_serve.ts';
-import { hiddenToolsProblems, isHidden } from './mcp_hidden.ts';
+import { dropHiddenArgs, hiddenArgsProblems, hiddenToolsProblems, isHidden, withoutHiddenArgs } from './mcp_hidden.ts';
 import { callTimeoutMs, timeoutProblems } from './mcp_timeout.ts';
 
 /** true, false, or decided per call from the arguments. */
@@ -336,7 +336,7 @@ export class McpHub {
 
   /** Why a server's configuration keeps it from being connected at all; retrying cannot help. */
   problems(name: string, spec: McpServerSpec): string[] {
-    return [...identityProblems(name, spec), ...serveProblems(name, spec), ...hiddenToolsProblems(name, spec), ...timeoutProblems(name, spec)];
+    return [...identityProblems(name, spec), ...serveProblems(name, spec), ...hiddenToolsProblems(name, spec), ...hiddenArgsProblems(name, spec), ...timeoutProblems(name, spec)];
   }
 
   /**
@@ -406,7 +406,7 @@ export class McpHub {
         function: {
           name: flat,
           description: t.description || '',
-          parameters: (t.inputSchema as Record<string, unknown>) || { type: 'object', properties: {} }
+          parameters: withoutHiddenArgs(spec, (t.inputSchema as Record<string, unknown>) || { type: 'object', properties: {} })
         }
       });
     }
@@ -1023,7 +1023,7 @@ export class McpHub {
   /** One call, with the result flattened to the text a tool message can carry. */
   async callOnce(client: Client, route: { server: string; tool: string }, flatName: string, args: ToolArgs | undefined): Promise<string> {
     const timeout = callTimeoutMs(this.servers[route.server]);
-    const res = await client.callTool({ name: route.tool, arguments: args || {} }, undefined, timeout ? { timeout } : undefined);
+    const res = await client.callTool({ name: route.tool, arguments: dropHiddenArgs(this.servers[route.server], args || {}) }, undefined, timeout ? { timeout } : undefined);
     const text = ((res.content || []) as any[])
       .map((c) => {
         if (c.type === 'text') return c.text;
