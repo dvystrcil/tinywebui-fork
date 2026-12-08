@@ -274,9 +274,38 @@ export async function runChat({
   if (final && !final.assistant.tool_calls?.length && !signal?.aborted) {
     final.assistant.usage.attribution = markFinal(final.assistant.usage.attribution!);
     store.messages.updateUsage(chatId, final.seq, final.assistant.usage);
+    await appendToAnswer({ hooks, final, appended, contextBlocks, chatId, store, emit, signal });
   }
   emit({ type: EVENT.DONE, messages: appended });
   return appended;
+}
+
+/**
+ * Runs the afterAnswer hooks on the final answer and appends what they return
+ * to it: in the store, on the live stream (as more answer text, so the page
+ * needs nothing new) and on the message handed back. An answer is never
+ * replaced or removed here; a hook that throws costs a notice, not the answer.
+ */
+async function appendToAnswer({ hooks, final, appended, contextBlocks, chatId, store, emit, signal }: {
+  hooks: Hooks; final: { assistant: AssistantMessage; seq: number }; appended: NewMessage[]; contextBlocks: string[];
+  chatId: string; store: Store; emit: Emit; signal?: AbortSignal;
+}): Promise<void> {
+  if (!hooks.afterAnswer?.length) return;
+  let extra = '';
+  try {
+    await runHooks(hooks.afterAnswer, { answer: final.assistant.content ?? '', turn: appended, context: contextBlocks, signal }, (o) => {
+      if (typeof o.append === 'string') extra += o.append;
+      return false;
+    });
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    emit({ type: EVENT.NOTICE, text: `Answer hook failed (${err.message}); answer kept as written.` });
+    return;
+  }
+  if (!extra) return;
+  final.assistant.content = (final.assistant.content ?? '') + extra;
+  store.messages.setContent(chatId, final.seq, final.assistant.content);
+  emit({ type: EVENT.TEXT, delta: extra });
 }
 
 /**

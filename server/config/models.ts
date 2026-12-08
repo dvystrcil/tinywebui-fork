@@ -20,6 +20,7 @@ import type { CacheMode, ExtraBody, ReasoningReplay, ThinkingLevel, ThinkingSend
 import type { RoleSettings } from '../access/policy.ts';
 import { contextProblems, type ContextTool } from '../chat/context_tools.ts';
 import { afterProblems, type AfterTool } from '../chat/after_tools.ts';
+import { claimGroundingProblems, type ClaimGroundingVerifier } from '../chat/claim_grounding.ts';
 import { REASONING_REPLAYS, THINKING_CHOICES as SHARED_THINKING_CHOICES, THINKING_SENDS, type CacheTtl, type ThinkingChoice } from '../../shared/settings.ts';
 
 
@@ -81,6 +82,12 @@ export interface ModelEntry {
    * be saved whether or not the model chooses to: a new hero's character sheet.
    */
   after?: AfterTool[];
+  /**
+   * After an answer that used tools, a judge model lists the claims the tool
+   * data does not support, and a note is appended to the answer
+   * (server/chat/claim_grounding.ts, tinywebui-fork#38). Off when unset.
+   */
+  claimGroundingVerifier?: ClaimGroundingVerifier;
   temperature?: number | null;
   maxTokens?: number | null;
   maxToolRounds?: number;
@@ -109,7 +116,7 @@ export const THINKING_SEND: ThinkingSend[] = [...THINKING_SENDS];
 /** The older `tags` values, accepted so configs that list them still load. */
 export const LEGACY_TAGS = ['vision', 'reasoning', 'tools'];
 
-const ENTRY_KEYS = new Set(['id', 'model', 'label', 'description', 'enabled', 'connector', 'images', 'tools', 'mcpServers', 'tags', 'thinking', 'systemPromptAppend', 'context', 'after', ...MODEL_OVERRIDES]);
+const ENTRY_KEYS = new Set(['id', 'model', 'label', 'description', 'enabled', 'connector', 'images', 'tools', 'mcpServers', 'tags', 'thinking', 'systemPromptAppend', 'context', 'after', 'claimGroundingVerifier', ...MODEL_OVERRIDES]);
 
 /**
  * The file keeps each model with the endpoint that serves it: top-level
@@ -256,9 +263,25 @@ export function effectiveConfig<C extends CatalogConfig & { baseUrl: string; api
   return withRole;
 }
 
+/**
+ * The config a side request to `key` runs with (the claim grounding judge):
+ * its catalog entry over the global settings, found by id even when it is
+ * disabled, so a judge can be kept out of the picker. A key that is no entry
+ * is a provider model id on the global endpoint. Built from the app's config,
+ * never a chat turn's, so nothing of the chat's entry rides along.
+ */
+export function judgeConfig<C extends CatalogConfig & { baseUrl: string; apiKey: string; extraBody: ExtraBody }>(cfg: C, key: string): C {
+  const e = catalog(cfg).find((x) => x.id === key) || findEntry(cfg, key);
+  return e ? applyEntry(cfg, e) : { ...cfg, model: key };
+}
+
 function entryConfig<C extends CatalogConfig & { baseUrl: string; apiKey: string; extraBody: ExtraBody }>(cfg: C, key?: string | null): C {
   const e = findEntry(cfg, key ?? cfg.model);
   if (!e) return key && key !== cfg.model ? { ...cfg, model: key } : cfg;
+  return applyEntry(cfg, e);
+}
+
+function applyEntry<C extends CatalogConfig & { baseUrl: string; apiKey: string; extraBody: ExtraBody }>(cfg: C, e: ModelEntry): C {
   const out = { ...cfg };
   for (const k of MODEL_OVERRIDES) if (e[k] !== undefined) (out as Record<string, unknown>)[k] = e[k];
   // Per entry only: there is no global list to fall back to.
@@ -360,6 +383,7 @@ export function modelProblems(cfg: Record<string, any>): string[] {
     if (e.thinking !== undefined) out.push(...thinkingProblems(e.thinking, `${at}.thinking`));
     out.push(...contextProblems(e.context, `${at}.context`));
     out.push(...afterProblems(e.after, `${at}.after`));
+    out.push(...claimGroundingProblems(e.claimGroundingVerifier, `${at}.claimGroundingVerifier`));
   });
   if (!list.length || out.length) return out;
   // A closed catalog: everything that names a model has to name an entry.
@@ -371,6 +395,13 @@ export function modelProblems(cfg: Record<string, any>): string[] {
     const off = list.some((e: any) => e.id === cfg.model || e.model === cfg.model);
     out.push(`model "${cfg.model}" ${off ? 'is disabled' : 'is not in the models catalog'}; enabled ids: ${on.join(', ')}`);
   }
+  // A judge may be a disabled entry: kept out of the picker, still callable.
+  list.forEach((e: any, i: number) => {
+    const j = e?.claimGroundingVerifier?.judgeModel;
+    if (typeof j === 'string' && j && !list.some((x: any) => x?.id === j || x?.model === j)) {
+      out.push(`models[${i}].claimGroundingVerifier.judgeModel: "${j}" is not a models catalog id`);
+    }
+  });
   for (const [role, spec] of Object.entries<any>(cfg.access?.roles || {})) {
     if (!Array.isArray(spec?.models)) continue;
     for (const m of spec.models) if (!ids.has(m)) out.push(`access.roles.${role}.models: "${m}" is not a models catalog id`);

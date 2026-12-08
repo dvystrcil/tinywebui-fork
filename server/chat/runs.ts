@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { runChat } from './llm.ts';
-import { effectiveConfig, findEntry, mcpServersOf, thinkingFor, usesTools } from '../config/models.ts';
+import { effectiveConfig, findEntry, judgeConfig, mcpServersOf, thinkingFor, usesTools } from '../config/models.ts';
+import { claimGroundingHook } from './claim_grounding.ts';
 import { roleSettingsFor } from '../access/policy.ts';
 import { logger } from '../log.ts';
 import { EVENT } from '../../shared/events.ts';
@@ -249,7 +250,15 @@ export function createRuns(app: RunsApp) {
           const server = app.hub.serverOf(t.function.name);
           return server === null || mcpServers.includes(server);
         });
-        await runChat({ cfg, entryId: entry?.id ?? null, chatId: chat.id, store, tools: offered, mcpServers, hub: app.hub, emit, signal: run.ac.signal, historyFromSeq, unattended, approve, takeInput, askUser });
+        // The entry's claim grounding verifier (claim_grounding.ts): its judge
+        // resolved from the app's config, so nothing of this chat's entry leaks into it.
+        const settings = entry?.claimGroundingVerifier;
+        const verify = claimGroundingHook({
+          settings,
+          judge: () => (settings ? judgeConfig(app.cfg, settings.judgeModel) : null),
+          onUsage: (judgeModel, usage) => store.usage.addAuxiliary(chat.id, { kind: AUX_KIND.CLAIM_CHECK, model: judgeModel, usage })
+        });
+        await runChat({ cfg, entryId: entry?.id ?? null, chatId: chat.id, store, tools: offered, mcpServers, hub: app.hub, emit, signal: run.ac.signal, historyFromSeq, unattended, approve, takeInput, askUser, hooks: verify ? { afterAnswer: [verify] } : {} });
       } catch (err) {
         emit({ type: EVENT.ERROR, error: run.ac.signal.aborted ? 'Stopped.' : err.message });
       } finally {
