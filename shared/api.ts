@@ -96,6 +96,8 @@ export interface ModelEntryView {
   systemPromptAppend?: string;
   /** Context tools (server/chat/context_tools.ts); the page carries them through a save unread. */
   context?: { tool: string; label?: string; header?: string; args?: Record<string, unknown>; maxChars?: number }[];
+  /** After tools (server/chat/after_tools.ts); the page carries them through a save unread. */
+  after?: { when: string; call: string; label?: string; args?: Record<string, unknown> }[];
   temperature?: number | null;
   maxTokens?: number | null;
   maxToolRounds?: number;

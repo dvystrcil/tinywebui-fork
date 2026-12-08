@@ -19,6 +19,7 @@
 import type { CacheMode, ExtraBody, ReasoningReplay, ThinkingLevel, ThinkingSend } from '../harness/types.ts';
 import type { RoleSettings } from '../access/policy.ts';
 import { contextProblems, type ContextTool } from '../chat/context_tools.ts';
+import { afterProblems, type AfterTool } from '../chat/after_tools.ts';
 import { REASONING_REPLAYS, THINKING_CHOICES as SHARED_THINKING_CHOICES, THINKING_SENDS, type CacheTtl, type ThinkingChoice } from '../../shared/settings.ts';
 
 
@@ -74,6 +75,12 @@ export interface ModelEntry {
    * chooses to search: rulebook passages, a campaign's saved state.
    */
   context?: ContextTool[];
+  /**
+   * Follow-up MCP calls run when a named tool returns, without an approval
+   * card (server/chat/after_tools.ts, tinywebui-fork#24). For state that must
+   * be saved whether or not the model chooses to: a new hero's character sheet.
+   */
+  after?: AfterTool[];
   temperature?: number | null;
   maxTokens?: number | null;
   maxToolRounds?: number;
@@ -102,7 +109,7 @@ export const THINKING_SEND: ThinkingSend[] = [...THINKING_SENDS];
 /** The older `tags` values, accepted so configs that list them still load. */
 export const LEGACY_TAGS = ['vision', 'reasoning', 'tools'];
 
-const ENTRY_KEYS = new Set(['id', 'model', 'label', 'description', 'enabled', 'connector', 'images', 'tools', 'mcpServers', 'tags', 'thinking', 'systemPromptAppend', 'context', ...MODEL_OVERRIDES]);
+const ENTRY_KEYS = new Set(['id', 'model', 'label', 'description', 'enabled', 'connector', 'images', 'tools', 'mcpServers', 'tags', 'thinking', 'systemPromptAppend', 'context', 'after', ...MODEL_OVERRIDES]);
 
 /**
  * The file keeps each model with the endpoint that serves it: top-level
@@ -256,6 +263,7 @@ function entryConfig<C extends CatalogConfig & { baseUrl: string; apiKey: string
   for (const k of MODEL_OVERRIDES) if (e[k] !== undefined) (out as Record<string, unknown>)[k] = e[k];
   // Per entry only: there is no global list to fall back to.
   (out as Record<string, unknown>).context = e.context;
+  (out as Record<string, unknown>).after = e.after;
   if (e.systemPromptAppend) {
     const o = out as Record<string, unknown>;
     o.systemPrompt = [o.systemPrompt, e.systemPromptAppend].filter(Boolean).join('\n\n');
@@ -351,6 +359,7 @@ export function modelProblems(cfg: Record<string, any>): string[] {
     if (e.extraBody !== undefined && !(e.extraBody && typeof e.extraBody === 'object' && !Array.isArray(e.extraBody))) out.push(`${at}.extraBody must be an object`);
     if (e.thinking !== undefined) out.push(...thinkingProblems(e.thinking, `${at}.thinking`));
     out.push(...contextProblems(e.context, `${at}.context`));
+    out.push(...afterProblems(e.after, `${at}.after`));
   });
   if (!list.length || out.length) return out;
   // A closed catalog: everything that names a model has to name an entry.

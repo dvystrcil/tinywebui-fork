@@ -546,6 +546,19 @@ export function configSchema() {
           }
         }
       },
+      after: {
+        type: 'array',
+        description: 'Follow-up MCP calls run, without approval, when a named tool returns without an error; the model\'s result is not changed (tinywebui-fork#24). A failure costs a notice, never the turn.',
+        items: {
+          type: 'object', additionalProperties: false, required: ['when', 'call'],
+          properties: {
+            when: { type: 'string', description: 'Flat tool name, <server>__<tool>, whose return triggers the call.' },
+            call: { type: 'string', description: 'Flat tool name to call. Called with args plus tool, args (the triggering call\'s), result (its text) and userText (the user messages, newest first).' },
+            label: { type: 'string', description: 'What the notice calls it.' },
+            args: { type: 'object', description: 'Sent with every call.' }
+          }
+        }
+      },
       temperature: num,
       maxTokens: num,
       maxToolRounds: { type: 'integer', minimum: 0 },

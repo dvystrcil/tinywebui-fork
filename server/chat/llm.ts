@@ -9,6 +9,7 @@ import type { AskOutcome, AskRequest } from '../tools/types.ts';
 import type { ChatMessage, Emit, ReasoningDetail, RequestBody, ToolCall, ToolDef, Usage } from '../harness/types.ts';
 import { toolExecutor, type Approve, type Hooks } from './tool_executor.ts';
 import { gatherContext, injectContext } from './context_tools.ts';
+import { afterHook } from './after_tools.ts';
 import { ASK_USER } from '../tools/ask_tool.ts';
 import { openTasksNote } from '../tools/task_tool.ts';
 import { runAgentLoop, runHooks } from '../harness/agent.ts';
@@ -225,7 +226,14 @@ export async function runChat({
     list: cfg.context, hub, rows, emit, signal,
     ctx: { store, chatId, userId, budget: cfg.expandCharBudget || 8000, unattended, askUser: null }
   });
-  const tools_ = toolExecutor({ cfg, chatId, userId, store, hub, offered: tools.map((t) => t.function.name), emit, unattended, approve, askUser, footer: (round) => budgetFooter(round, maxRounds) + openTasksNote(store.chats.listTasks(chatId)), hooks, signal });
+  // The entry's after tools (after_tools.ts): follow-up calls when a named
+  // tool returns, run before any hook the caller passed.
+  const follow = afterHook({
+    list: cfg.after, hub, rows, emit, signal,
+    ctx: { store, chatId, userId, budget: cfg.expandCharBudget || 8000, unattended, askUser: null }
+  });
+  const allHooks: Hooks = follow ? { ...hooks, afterToolCall: [follow, ...(hooks.afterToolCall || [])] } : hooks;
+  const tools_ = toolExecutor({ cfg, chatId, userId, store, hub, offered: tools.map((t) => t.function.name), emit, unattended, approve, askUser, footer: (round) => budgetFooter(round, maxRounds) + openTasksNote(store.chats.listTasks(chatId)), hooks: allHooks, signal });
   const saved: { assistant: AssistantMessage; seq: number }[] = [];
   const appended = await runAgentLoop<AssistantMessage, NewMessage>({
     messages: injectContext(working, contextBlocks),
