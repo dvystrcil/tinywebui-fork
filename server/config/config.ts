@@ -13,6 +13,7 @@ import { hiddenToolsProblems } from '../mcp_hidden.ts';
 import { timeoutProblems } from '../mcp_timeout.ts';
 import { TINYCONTEXT, TINYSEARCH } from './bundled.ts';
 import type { ContextTool } from '../chat/context_tools.ts';
+import type { AfterTool } from '../chat/after_tools.ts';
 
 export type AuthMode = 'local' | 'multiuser' | 'trusted-header';
 export type { ToolApproval };
@@ -47,6 +48,8 @@ export interface Config {
   systemPrompt: string;
   /** The model entry's context tools for this turn (ModelEntry.context); never set globally. */
   context?: ContextTool[];
+  /** The model entry's after tools for this turn (ModelEntry.after); never set globally. */
+  after?: AfterTool[];
   temperature: number | null;
   maxTokens: number | null;
   maxToolRounds: number;
