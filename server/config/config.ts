@@ -9,7 +9,7 @@ import { CACHE_MODES, CACHE_TTLS, TOOL_APPROVALS, type CacheTtl, type ToolApprov
 import { applySecrets, extractSecrets, mergeSecrets, refProblems, takeSecrets, type Secrets } from './secrets.ts';
 import { serversIdentityProblems, type IdentitySpec } from '../access/mcp_identity.ts';
 import { serveProblems, type ServeSpec } from '../mcp_serve.ts';
-import { hiddenToolsProblems } from '../mcp_hidden.ts';
+import { hiddenArgsProblems, hiddenToolsProblems } from '../mcp_hidden.ts';
 import { timeoutProblems } from '../mcp_timeout.ts';
 import { TINYCONTEXT, TINYSEARCH } from './bundled.ts';
 import type { ContextTool } from '../chat/context_tools.ts';
@@ -118,6 +118,8 @@ export interface McpServerSpec {
   disabled?: boolean;
   /** This server's tools never offered, by the server's own names (see mcp_hidden.ts). */
   hiddenTools?: string[];
+  /** Argument names never offered on, or sent to, this server's tools (see mcp_hidden.ts). */
+  hiddenArgs?: string[];
   /** How long one tool call may take, in seconds; unset = the SDK default (see mcp_timeout.ts). */
   timeoutSeconds?: number;
   [key: string]: unknown;
@@ -643,7 +645,7 @@ export function createConfigSource(opts: ConfigOptions = {}) {
           throw new Error(`"${name}" needs either "command" (stdio) or "url" (http)`);
         }
       }
-      const identity = [...serversIdentityProblems(servers), ...Object.entries(servers).flatMap(([n, s]) => [...serveProblems(n, s), ...hiddenToolsProblems(n, s), ...timeoutProblems(n, s)])];
+      const identity = [...serversIdentityProblems(servers), ...Object.entries(servers).flatMap(([n, s]) => [...serveProblems(n, s), ...hiddenToolsProblems(n, s), ...hiddenArgsProblems(n, s), ...timeoutProblems(n, s)])];
       if (identity.length) throw new Error(identity.join('; '));
       // Headers and env here can hold tokens: owner-only, like the config.
       writeAtomic(mcpFile, text.endsWith('\n') ? text : text + '\n');
