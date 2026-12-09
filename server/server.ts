@@ -14,7 +14,7 @@ import { applyAccessPolicy } from './access/auth.ts';
 import { audit } from './audit.ts';
 import { logger } from './log.ts';
 import { resolveAuth, isSignedIn, type Auth } from './access/auth_gate.ts';
-import { json, HttpError, SECURITY_HEADERS, crossSite, badHost, serveStatic, pageBuilt } from './http.ts';
+import { json, HttpError, securityHeaders, crossSite, badHost, serveStatic, pageBuilt } from './http.ts';
 import { expandToolDef, callExpand } from './tools/context_tool.ts';
 import { documentToolDef, callReadDocument } from './tools/document_tool.ts';
 import { askToolDef, callAskUser } from './tools/ask_tool.ts';
@@ -385,7 +385,7 @@ export async function start({ port = 7777, host = '127.0.0.1', ...sourceOpts }: 
 
   const server = createServer(async (req, res) => {
     try {
-      for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
+      for (const [k, v] of Object.entries(securityHeaders(app.cfg.imageHosts))) res.setHeader(k, v);
       const url = new URL(req.url || '/', 'http://x');
       const { pathname } = url;
       if (badHost(req, app.cfg)) {

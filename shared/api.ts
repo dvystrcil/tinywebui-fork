@@ -160,6 +160,8 @@ export interface ConfigReply {
   toolApproval?: ToolApproval;
   disabledTools?: string[];
   frozen?: boolean;
+  /** URL prefixes whose images show inline (shared/image_hosts.ts). */
+  imageHosts?: string[];
   /** Keys set in code: shown, never posted. */
   lockedKeys?: string[];
   /** Someone without the settings feature: they see the settings but cannot change them. */

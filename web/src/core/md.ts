@@ -7,9 +7,12 @@
 // sanitise, so its output is held to the old rule here instead: raw HTML in
 // the text is shown as text, never parsed; only http(s), mailto, anchor and
 // same-site links become anchors; images become links (the CSP would block an
-// outside image anyway). Text and code are escaped by marked and by the
-// renderers below. test/markdown.test.js is the injection suite that keeps it so.
+// outside image anyway), except one under the config's imageHosts, which is a
+// linked thumbnail (shared/image_hosts.ts says which). Text and code are
+// escaped by marked and by the renderers below. test/markdown.test.js is the
+// injection suite that keeps it so; test/image-hosts.test.js has the URL checks.
 import { Marked, type Token, type Tokens, type TokensList } from 'marked';
+import { imageAllowed } from '../../../shared/image_hosts.ts';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => (
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<string, string>)[c]
@@ -17,6 +20,10 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => (
 
 const SAFE_HREF = /^(https?:|mailto:|#|\/(?!\/))/i;
 const anchor = (href: string, inner: string) => `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${inner}</a>`;
+const thumb = (src: string, alt: string) => `<img class="md-thumb" src="${esc(src)}" alt="${alt}" loading="lazy" referrerpolicy="no-referrer">`;
+
+/** The imageHosts of the render in progress: marked's renderer takes no arguments, and a render is synchronous. */
+let imageHosts: readonly string[] = [];
 
 const marked = new Marked({
   gfm: true,
@@ -31,6 +38,7 @@ const marked = new Marked({
     },
     image({ href, text }: Tokens.Image) {
       const label = esc(text || href);
+      if (imageAllowed(href, imageHosts)) return anchor(href, thumb(href, esc(text)));
       return SAFE_HREF.test(href) ? anchor(href, label) : label;
     },
     code({ text, lang }: Tokens.Code) {
@@ -74,16 +82,22 @@ function blocks(src: unknown, cache: Map<string, string>): { tokens: Token[], li
   return { tokens: next.tokens.filter((t) => t.type !== 'space'), links: next.links };
 }
 
-function renderToken(token: Token, links: Links): string {
+function renderToken(token: Token, links: Links, hosts: readonly string[]): string {
   // The parser looks up reference-style links ([x][1]) on the list it is given.
   // marked puts a newline after every block tag (</li>\n<li>); each would be a
   // blank text node, a third of a long answer's DOM. Text and code are escaped,
   // so a > and < with only newlines between them are always two tags.
-  return marked.parser(Object.assign([token], { links })).trim().replace(/>\n+</g, '><');
+  imageHosts = hosts;
+  try {
+    return marked.parser(Object.assign([token], { links })).trim().replace(/>\n+</g, '><');
+  } finally {
+    imageHosts = [];
+  }
 }
 
-export function renderMarkdown(src: unknown): string {
-  return renderBlocks(src, new Map()).join('\n');
+/** `hosts`: the config's imageHosts, whose images are drawn as thumbnails; none by default. */
+export function renderMarkdown(src: unknown, hosts: readonly string[] = []): string {
+  return renderBlocks(src, new Map(), hosts).join('\n');
 }
 
 /**
@@ -93,12 +107,14 @@ export function renderMarkdown(src: unknown): string {
  * block changes, so only that one is rendered again, and Markdown.vue leaves
  * the DOM of the finished ones alone.
  */
-export function renderBlocks(src: unknown, cache: Map<string, string>): string[] {
+export function renderBlocks(src: unknown, cache: Map<string, string>, hosts: readonly string[] = []): string[] {
   const { tokens, links } = blocks(src, cache);
   const seen = new Map<string, string>();
+  // The hosts are in the key, so a block drawn before they arrived is drawn again.
+  const tag = hosts.join(' ');
   const out = tokens.map((token) => {
-    const key = `${token.type}\n${token.raw}`;
-    const html = seen.get(key) ?? cache.get(key) ?? renderToken(token, links);
+    const key = `${tag}\n${token.type}\n${token.raw}`;
+    const html = seen.get(key) ?? cache.get(key) ?? renderToken(token, links, hosts);
     seen.set(key, html);
     return html;
   });
