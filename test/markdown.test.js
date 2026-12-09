@@ -124,3 +124,69 @@ test('read again only from its end, a growing answer still renders as the whole 
     assert.equal(renderBlocks(text, cache).join('\n'), renderMarkdown(text), `after ${n} characters`);
   }
 });
+
+// imageHosts (test/image-hosts.test.js has the URL checks): an image under an
+// allowed prefix is a small linked thumbnail; every other image stays a link.
+const HOSTS = ['https://mealie.sirddail.net/api/media/recipes/', 'https://www.kroger.com/product/images/'];
+const RECIPE = 'https://mealie.sirddail.net/api/media/recipes/2bf147ab-dfae-4338-bd97-667f897d6cc8/images/tiny-original.webp';
+
+test('with no image hosts, an image is a link and never an <img>', () => {
+  for (const hosts of [undefined, []]) {
+    assert.equal(renderMarkdown(`![soup](${RECIPE})`, hosts),
+      `<p><a href="${RECIPE}" target="_blank" rel="noopener noreferrer">soup</a></p>`);
+  }
+});
+
+test('an image under an allowed prefix is a linked thumbnail', () => {
+  assert.equal(renderMarkdown(`![soup](${RECIPE})`, HOSTS),
+    `<p><a href="${RECIPE}" target="_blank" rel="noopener noreferrer">` +
+    `<img class="md-thumb" src="${RECIPE}" alt="soup" loading="lazy" referrerpolicy="no-referrer"></a></p>`);
+});
+
+test('every other image stays a link, with the hosts set', () => {
+  const others = [
+    'https://mealie.sirddail.net.evil.com/api/media/recipes/x.webp',
+    'http://mealie.sirddail.net/api/media/recipes/x.webp',
+    'https://evil.example/?d=secret',
+    `${HOSTS[1]}x?d=secret`,
+    'https://www.kroger.com/product/images/../../x'
+  ];
+  for (const url of others) assert.doesNotMatch(renderMarkdown(`![a](${url})`, HOSTS), /<img/, url);
+  assert.doesNotMatch(renderMarkdown('![a](javascript:alert(1))', HOSTS), /<img|<a/);
+});
+
+// Only the renderer's own <img>, only with an allowed src, and nothing in it but its own attributes.
+function assertThumbsSafe(html, input) {
+  for (const [tag] of html.matchAll(/<img\b[^>]*>/g)) {
+    const attrs = [...tag.matchAll(/\s([a-z-]+)="[^"]*"/g)].map((m) => m[1]);
+    assert.deepEqual(attrs, ['class', 'src', 'alt', 'loading', 'referrerpolicy'], `${tag} from ${JSON.stringify(input)}`);
+    const src = tag.match(/src="([^"]*)"/)[1];
+    assert.ok(HOSTS.some((h) => src.startsWith(h)), `${src} from ${JSON.stringify(input)}`);
+  }
+  assertInert(html.replace(/<img\b[^>]*>/g, ''), input);
+}
+
+test('with the hosts set, no attack gets markup through an image', () => {
+  const attacks = [
+    ...ATTACKS,
+    `![x" onerror="alert(1)](${RECIPE})`,
+    `![<img src=x onerror=alert(1)>](${RECIPE})`,
+    `![a](${RECIPE} "t\\" onerror=\\"alert(1))`,
+    `![a](${RECIPE}"onerror="alert(1))`,
+    `[![a](${RECIPE})](javascript:alert(1))`,
+    `![a][r]\n\n[r]: ${RECIPE}`,
+    `![a][r]\n\n[r]: https://evil.example/?d=x`
+  ];
+  for (const input of attacks) {
+    assertThumbsSafe(renderMarkdown(input, HOSTS), input);
+    for (const part of renderBlocks(input, new Map(), HOSTS)) assertThumbsSafe(part, input);
+  }
+  // A space and quotes in an <angle> destination: the href holds them escaped, and it is no image.
+  assert.doesNotMatch(renderMarkdown(`![a](<${RECIPE}" onerror="alert(1)>)`, HOSTS), /<img|" onerror/);
+});
+
+test('a block rendered before the hosts arrived is rendered again with them', () => {
+  const cache = new Map();
+  assert.doesNotMatch(renderBlocks(`![a](${RECIPE})`, cache, []).join(''), /<img/);
+  assert.match(renderBlocks(`![a](${RECIPE})`, cache, HOSTS).join(''), /<img/);
+});

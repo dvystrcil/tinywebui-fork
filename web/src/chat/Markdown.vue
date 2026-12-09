@@ -11,10 +11,13 @@
  */
 import { computed } from 'vue';
 import { renderBlocks } from '../core/md.ts';
+import { useConfig } from '../stores/config.ts';
 
 const props = defineProps<{ text: string }>();
+const config = useConfig();
 const cache = new Map<string, string>();
-const parts = computed(() => renderBlocks(props.text, cache));
+// Images under the deployment's imageHosts are thumbnails; the server's CSP allows exactly those.
+const parts = computed(() => renderBlocks(props.text, cache, config.cfg?.imageHosts || []));
 </script>
 
 <template>

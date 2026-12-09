@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, normalize, sep } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { isImagePrefix } from '../shared/image_hosts.ts';
 
 // The page as Vite built it (`npm run build:web`, web/ -> dist/). The npm
 // package ships it prebuilt, so only a git checkout can be missing it.
@@ -93,20 +94,30 @@ export async function readJson(req: IncomingMessage, limit = BODY_LIMIT): Promis
 }
 
 // Sent on every response. The page loads only its own scripts; the one
-// outside origin is the Fall Fairy theme's Google Fonts.
-export const SECURITY_HEADERS = {
-  'content-security-policy': [
-    "default-src 'self'", "script-src 'self'", "connect-src 'self'",
-    "style-src 'self' https://fonts.googleapis.com",
-    "font-src 'self' data: https://fonts.gstatic.com",
-    "img-src 'self' data: blob:", "object-src 'none'", "base-uri 'none'",
-    "frame-ancestors 'none'", "form-action 'self'"
-  ].join('; '),
-  'x-content-type-options': 'nosniff',
-  'x-frame-options': 'DENY',
-  'referrer-policy': 'no-referrer',
-  'cross-origin-opener-policy': 'same-origin'
-};
+// outside origin is the Fall Fairy theme's Google Fonts. Images load from the
+// page and from the config's imageHosts prefixes (shared/image_hosts.ts),
+// nowhere else: a model-written image elsewhere stays a link (web/src/core/md.ts).
+export function securityHeaders(imageHosts: readonly string[] = []) {
+  // Checked again here: a prefix is spliced into the header, so one that got
+  // past the config must not be able to end the directive.
+  const img = ["img-src 'self' data: blob:", ...imageHosts.filter(isImagePrefix)].join(' ');
+  return {
+    'content-security-policy': [
+      "default-src 'self'", "script-src 'self'", "connect-src 'self'",
+      "style-src 'self' https://fonts.googleapis.com",
+      "font-src 'self' data: https://fonts.gstatic.com",
+      img, "object-src 'none'", "base-uri 'none'",
+      "frame-ancestors 'none'", "form-action 'self'"
+    ].join('; '),
+    'x-content-type-options': 'nosniff',
+    'x-frame-options': 'DENY',
+    'referrer-policy': 'no-referrer',
+    'cross-origin-opener-policy': 'same-origin'
+  };
+}
+
+/** The headers with no imageHosts: what upstream sends. */
+export const SECURITY_HEADERS = securityHeaders();
 
 /**
  * The two framing headers, loosened for a file the page itself frames (a PDF

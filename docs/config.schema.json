@@ -514,6 +514,10 @@
       "type": "array",
       "x-change": "file-only"
     },
+    "imageHosts": {
+      "type": "array",
+      "x-change": "file-only"
+    },
     "autoMigrate": {
       "type": "boolean",
       "x-change": "file-only"

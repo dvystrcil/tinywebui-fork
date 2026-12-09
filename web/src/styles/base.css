@@ -888,6 +888,11 @@ button.usage-bar-row:active:not(:disabled) { transform: none; }
 .md th, .md td { border: 1px solid var(--line); padding: .25rem .5rem; text-align: left; }
 .md th { background: var(--panel); font-weight: 600; }
 .md hr { border: 0; border-top: 1px solid var(--line); margin: 1em 0; }
+/* An image from one of the config's imageHosts (core/md.ts): a thumbnail, its link opens the full size. */
+.md img.md-thumb {
+  display: inline-block; vertical-align: top; max-width: min(100%, 10rem); max-height: 10rem;
+  object-fit: cover; border: 1px solid var(--line); border-radius: var(--r-sm); margin: .15em .35em .15em 0;
+}
 
 /* Small print (token counts, a server's version, a status): the page's own face, figures lined up. */
 .usage { font-size: var(--fs-meta); color: var(--muted); font-variant-numeric: tabular-nums; }

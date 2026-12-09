@@ -6,6 +6,7 @@ import { modelProblems, connectorProblems, labelFor, flattenCatalog, nestCatalog
 import { logger } from '../log.ts';
 import type { CacheMode, ExtraBody, ReasoningReplay, ThinkingLevel, ThinkingSend } from '../harness/types.ts';
 import { CACHE_MODES, CACHE_TTLS, TOOL_APPROVALS, type CacheTtl, type ToolApproval } from '../../shared/settings.ts';
+import { imageHostProblems } from '../../shared/image_hosts.ts';
 import { applySecrets, extractSecrets, mergeSecrets, refProblems, takeSecrets, type Secrets } from './secrets.ts';
 import { serversIdentityProblems, type IdentitySpec } from '../access/mcp_identity.ts';
 import { serveProblems, type ServeSpec } from '../mcp_serve.ts';
@@ -84,6 +85,7 @@ export interface Config {
   logoutUrl: string;
   allowedOrigins: string[];
   allowedHosts: string[];
+  imageHosts: string[];
   autoMigrate: boolean;
   frozen: boolean;
   retrieval: RetrievalConfig;
@@ -332,6 +334,11 @@ export const DEFAULTS: Omit<Config, 'access'> = {
   // Extra Host names answered when authMode is 'local' (e.g. a LAN name for a
   // local-only install). Loopback names are always allowed.
   allowedHosts: [],
+  // URL prefixes whose images the page shows inline as thumbnails, e.g.
+  // "https://img.example.com/media/": https, ending in "/". Added to the CSP's
+  // img-src; every other image a model writes stays a link. List only places
+  // an attacker cannot read the requests of (shared/image_hosts.ts says why).
+  imageHosts: [],
   // false: refuse to start on a database that needs migrating; run
   // `tinywebui migrate` as its own deployment step instead.
   autoMigrate: true,
@@ -700,6 +707,10 @@ export function configProblems(raw: Record<string, any>): string[] {
     if (key === 'models' || key === 'connectors') continue; // modelProblems/connectorProblems, below, know the shape
     if (key === 'retrieval') {
       problems.push(...retrievalProblems(value));
+      continue;
+    }
+    if (key === 'imageHosts') {
+      problems.push(...imageHostProblems(value));
       continue;
     }
     if (key === 'frozen' || key === 'autoMigrate') {
