@@ -104,7 +104,27 @@ function header(artifact: ArtifactRow, note: string) {
   return `[artifact ${artifact.id} · ${artifact.tool_name} · ${artifact.char_len.toLocaleString('en-US')} chars · ${note}]`;
 }
 
-function grepView(text: string, pattern: string, contextLines: number, budget: number, artifact: ArtifactRow) {
+/** Longest line, past which a JSON artifact is greped indented (see greppable). */
+const LONG_LINE = 2000;
+
+/**
+ * The text grep reads. grep is per line, and many servers send JSON on one
+ * line (mcp-for-argocd's list_applications: 515 KB for 100 apps), so every
+ * pattern matched that one line, which no budget can show, or missed. JSON
+ * with a line past LONG_LINE is greped indented, one field per line; the
+ * stored text, and offset/limit paging over it, stay as the server sent them.
+ */
+function greppable(text: string): { text: string; json: boolean } {
+  const t = text.trimStart();
+  if (t[0] !== '{' && t[0] !== '[') return { text, json: false };
+  if (!text.split('\n').some((l) => l.length > LONG_LINE)) return { text, json: false };
+  try { return { text: JSON.stringify(JSON.parse(text), null, 2), json: true }; }
+  catch { return { text, json: false }; }
+}
+
+function grepView(raw: string, pattern: string, contextLines: number, budget: number, artifact: ArtifactRow) {
+  const { text, json } = greppable(raw);
+  const asJson = json ? ' (JSON, indented to one field per line)' : '';
   let re;
   try {
     re = new RegExp(pattern, 'i');
@@ -119,6 +139,14 @@ function grepView(text: string, pattern: string, contextLines: number, budget: n
     // A bare "no match" costs a full round and returns nothing to act on, so the
     // miss carries the same offset map the stub does: the next call can aim at
     // real text instead of guessing another pattern.
+    // For JSON the miss is conclusive (every field was a line), and a map of
+    // the indented copy's offsets would not match offset/limit over the raw text.
+    if (json) {
+      return [
+        header(artifact, `no match for /${pattern}/i${asJson}`),
+        'Every field of this JSON was searched: no value or key matches.'
+      ].join('\n');
+    }
     const map = textMap(text);
     return [
       header(artifact, `no match for /${pattern}/i`),
@@ -137,7 +165,7 @@ function grepView(text: string, pattern: string, contextLines: number, budget: n
     else ranges.push({ from, to });
   }
 
-  const out = [header(artifact, `${hits.length} line(s) match /${pattern}/i`)];
+  const out = [header(artifact, `${hits.length} line(s) match /${pattern}/i${asJson}`)];
   let used = out[0].length;
   let shown = 0;
   for (const r of ranges) {
