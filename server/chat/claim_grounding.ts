@@ -29,6 +29,7 @@ import type { ProviderConfig, Usage } from '../harness/types.ts';
 import type { NewMessage } from '../store/messages.ts';
 import { logger, type Logger } from '../log.ts';
 import type { Hooks } from './tool_executor.ts';
+import { EXPAND_CONTEXT } from '../tools/context_tool.ts';
 
 export interface ClaimGroundingVerifier {
   /** false keeps the settings but skips the check. Default true. */
@@ -85,16 +86,48 @@ JSON array of ungrounded claims:`;
 /** Whether any assistant round in the turn called a tool. */
 const madeToolCalls = (turn: NewMessage[]) => turn.some((m) => m.role === 'assistant' && m.tool_calls?.length);
 
+/** The artifact ids this turn's expand_context calls read. */
+function expandedArtifacts(turn: NewMessage[]): Set<string> {
+  const ids = new Set<string>();
+  for (const m of turn) {
+    if (m.role !== 'assistant') continue;
+    for (const c of m.tool_calls || []) {
+      if (c.function.name !== EXPAND_CONTEXT) continue;
+      try {
+        const id = String(JSON.parse(c.function.arguments || '{}')?.artifact_id ?? '').trim();
+        if (id) ids.add(id);
+      } catch { /* unreadable arguments read nothing */ }
+    }
+  }
+  return ids;
+}
+
 /**
  * The tool data the agent gathered this turn: each call (name and arguments)
  * and each result, plus the context tools' blocks. Kubernetes managedFields
  * are dropped so real data is not crowded out of the budget.
+ *
+ * A raw result the agent then read through expand_context is replaced by a
+ * one-line pointer: the expand_context results are what the agent actually
+ * used, and they are short. Sent raw, a 1.2 MB list_applications page filled
+ * the judge's budget on its own, and the judge flagged true claims the agent
+ * had from query results it never saw (chat 98335572, 2026-12-09).
  */
 export function extractEvidence(turn: NewMessage[], context: string[] = []): string {
   const parts: string[] = [...context];
+  const expanded = expandedArtifacts(turn);
+  const names = new Map<string, string>();
   for (const m of turn) {
-    if (m.role === 'assistant') for (const c of m.tool_calls || []) parts.push(`${c.function.name} ${c.function.arguments || ''}`);
-    else if (m.role === 'tool' && typeof m.content === 'string') parts.push(m.content);
+    if (m.role === 'assistant') {
+      for (const c of m.tool_calls || []) {
+        names.set(c.id, c.function.name);
+        parts.push(`${c.function.name} ${c.function.arguments || ''}`);
+      }
+    } else if (m.role === 'tool' && typeof m.content === 'string') {
+      parts.push(m.artifact_id && expanded.has(m.artifact_id)
+        ? `[${names.get(m.tool_call_id ?? '') || 'tool'} result ${m.artifact_id} (${m.content.length.toLocaleString('en-US')} chars) was read through expand_context; what the agent read is below.]`
+        : m.content);
+    }
   }
   return parts.join('\n')
     .replace(/"managedFields":\s*\[.*?\]\s*,?/gs, '')
