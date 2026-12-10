@@ -19,6 +19,13 @@
  *
  * Per-tool overrides win over the mode: `confirmTools` always asks,
  * `autoApproveTools` never does.
+ *
+ * Above them all, an MCP server's `alwaysAsk` (its entry in mcp.json or the
+ * code config) names tools that ask before every call. It is the deployment's
+ * word, not a setting: the overrides are one shared list, so one person's
+ * "Always allow" there would un-gate the tool for everyone. Nothing the chat or
+ * the tools panel sends can change it; "Always allow" on such a tool allows
+ * only the call in front of you.
  */
 /** The part of the config approvals read. */
 export interface ApprovalConfig { toolApproval?: string; confirmTools?: string[]; autoApproveTools?: string[] }
@@ -28,6 +35,16 @@ export interface ToolFacts {
   isLocal?(name: string): boolean;
   isGated?(name: string, args: unknown): boolean;
   isReadOnly?(name: string, args: unknown): boolean;
+  /** True when the tool's server pins it with `alwaysAsk`. */
+  alwaysAsks?(name: string): boolean;
+}
+
+/** Why a server's `alwaysAsk` cannot be honoured; such a server is not connected. */
+export function alwaysAskProblems(name: string, spec: { alwaysAsk?: unknown }): string[] {
+  const v = spec.alwaysAsk;
+  if (v === undefined) return [];
+  return Array.isArray(v) && v.every((t) => typeof t === 'string' && t)
+    ? [] : [`"${name}": alwaysAsk must be a list of tool names`];
 }
 
 /** 'ask' or 'auto' for one concrete call. */
@@ -40,6 +57,7 @@ export function approvalFor(cfg: ApprovalConfig, hub: ToolFacts | null | undefin
     // asks even when the mode is 'off'. Only an explicit per-tool "auto" skips it.
     return (cfg.autoApproveTools || []).includes(name) ? 'auto' : 'ask';
   }
+  if (hub?.alwaysAsks?.(name)) return 'ask';
   if ((cfg.confirmTools || []).includes(name)) return 'ask';
   if ((cfg.autoApproveTools || []).includes(name)) return 'auto';
   // Missing means off, not the config default: a caller that builds its own
