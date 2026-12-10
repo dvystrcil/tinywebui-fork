@@ -30,6 +30,7 @@ import type { NewMessage } from '../store/messages.ts';
 import { logger, type Logger } from '../log.ts';
 import type { Hooks } from './tool_executor.ts';
 import { EXPAND_CONTEXT } from '../tools/context_tool.ts';
+import { DIGEST_HEAD, DIGEST_TAIL } from './compact.ts';
 
 export interface ClaimGroundingVerifier {
   /** false keeps the settings but skips the check. Default true. */
@@ -112,6 +113,11 @@ function expandedArtifacts(turn: NewMessage[]): Set<string> {
  * used, and they are short. Sent raw, a 1.2 MB list_applications page filled
  * the judge's budget on its own, and the judge flagged true claims the agent
  * had from query results it never saw (chat 98335572, 2026-12-09).
+ *
+ * The pointer keeps the result's head and tail, as the compaction digest does.
+ * A bare pointer left the judge only a grep "no match" in chat d8432b24
+ * (2026-12-09): it never saw a sync status field or the list's totalItems,
+ * which sit in the head and tail, and it flagged two true claims.
  */
 export function extractEvidence(turn: NewMessage[], context: string[] = []): string {
   const parts: string[] = [...context];
@@ -125,14 +131,26 @@ export function extractEvidence(turn: NewMessage[], context: string[] = []): str
       }
     } else if (m.role === 'tool' && typeof m.content === 'string') {
       parts.push(m.artifact_id && expanded.has(m.artifact_id)
-        ? `[${names.get(m.tool_call_id ?? '') || 'tool'} result ${m.artifact_id} (${m.content.length.toLocaleString('en-US')} chars) was read through expand_context; what the agent read is below.]`
+        ? pointer(names.get(m.tool_call_id ?? '') || 'tool', m.artifact_id, m.content)
         : m.content);
     }
   }
-  return parts.join('\n')
-    .replace(/"managedFields":\s*\[.*?\]\s*,?/gs, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return oneLine(dropManagedFields(parts.join('\n')));
+}
+
+const dropManagedFields = (s: string) => s.replace(/"managedFields":\s*\[.*?\]\s*,?/gs, '');
+
+/**
+ * A raw result the agent read through expand_context: its head and tail, and
+ * how much is left out. managedFields go first, so a cut cannot leave an
+ * unclosed `"managedFields": [` for the final strip to run past.
+ */
+function pointer(tool: string, id: string, content: string): string {
+  const text = dropManagedFields(content);
+  const elided = text.length - DIGEST_HEAD - DIGEST_TAIL;
+  const label = `[${tool} result ${id} (${content.length.toLocaleString('en-US')} chars) was read through expand_context; what the agent read is below.`;
+  if (elided <= 0) return `${label} Whole result:]\n${text}`;
+  return `${label} Its head and tail:]\n${text.slice(0, DIGEST_HEAD)}\n… ${elided.toLocaleString('en-US')} chars elided …\n${text.slice(-DIGEST_TAIL)}`;
 }
 
 /**
