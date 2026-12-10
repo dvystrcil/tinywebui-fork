@@ -67,7 +67,12 @@ export function expandToolDef(): ToolDef {
         '',
         'Use grep to find the part you need (case-insensitive regular expression, matched',
         'per line), or offset/limit to page through the text. With neither, returns the',
-        'beginning. Output is capped, so prefer a specific grep over paging.'
+        'beginning. Output is capped, so prefer a specific grep over paging.',
+        '',
+        'For a JSON result, query picks rows out of an array in one call: path to the array,',
+        'an optional where filter, and the fields to return. Example, names of Degraded apps:',
+        '{"path": "items", "where": {"field": "status.health.status", "op": "==", "value": "Degraded"},',
+        '"fields": ["metadata.name"]}. Prefer query over grep and paging for JSON.'
       ].join('\n'),
       parameters: {
         type: 'object',
@@ -92,6 +97,29 @@ export function expandToolDef(): ToolDef {
           limit: {
             type: 'integer',
             description: 'Maximum characters to return. Capped by the server budget.'
+          },
+          query: {
+            type: 'object',
+            description:
+              'Structured query over a JSON artifact. Field paths are dot-separated (status.sync.status). Takes precedence over grep and offset.',
+            properties: {
+              path: { type: 'string', description: 'Dot path to the array of rows, e.g. "items". Empty: the top level must be the array.' },
+              where: {
+                type: 'object',
+                description: 'Keep rows whose field equals (==) or differs from (!=) value. Exact, case-sensitive. Omit to keep every row.',
+                properties: {
+                  field: { type: 'string' },
+                  op: { type: 'string', enum: ['==', '!='] },
+                  value: {}
+                },
+                required: ['field', 'op', 'value']
+              },
+              fields: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'Dot paths to return from each row. Omit for whole rows (large).'
+              }
+            }
           }
         },
         required: ['artifact_id']
@@ -196,6 +224,93 @@ function windowView(text: string, offset: number, limit: number, budget: number,
   return `${header(artifact, note)}\n${slice}${more}`;
 }
 
+/**
+ * query: path, where, fields over a JSON artifact (tinywebui-fork#42).
+ *
+ * grep answers "which lines mention X"; a question about a list of objects
+ * ("which apps are OutOfSync") needs the row a value belongs to, which grep
+ * over a 600 KB JSON blob reaches only by paging. This parses once and walks
+ * the rows. Deterministic like the other views, and deliberately tiny: one
+ * equality filter and a field list, not jq. Each row prints as one JSON line,
+ * so the output stays parseable when the budget cuts it.
+ */
+type Where = { field: string; op: string; value: unknown };
+
+function at(value: unknown, path: string): unknown {
+  let cur = value;
+  for (const key of path.split('.').filter(Boolean)) {
+    if (cur == null || typeof cur !== 'object') return undefined;
+    cur = (cur as Record<string, unknown>)[key];
+  }
+  return cur;
+}
+
+const exists = (value: unknown, path: string) => {
+  const keys = path.split('.').filter(Boolean);
+  const parent = keys.length > 1 ? at(value, keys.slice(0, -1).join('.')) : value;
+  return parent != null && typeof parent === 'object' && keys.at(-1)! in (parent as object);
+};
+
+/** Strings compare as themselves, anything else as its JSON text: "2" matches 2, true matches true. */
+const asText = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v ?? null));
+
+const kind = (v: unknown) => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v);
+
+function queryView(raw: string, rawQuery: unknown, budget: number, artifact: ArtifactRow) {
+  let q = rawQuery;
+  if (typeof q === 'string') {
+    try { q = JSON.parse(q); } catch { return 'Error: query must be an object like {"path": "items", "where": {...}, "fields": [...]}.'; }
+  }
+  if (!q || typeof q !== 'object' || Array.isArray(q)) return 'Error: query must be an object like {"path": "items", "where": {...}, "fields": [...]}.';
+  const { path = '', where, fields } = q as { path?: unknown; where?: unknown; fields?: unknown };
+
+  let data: unknown;
+  try { data = JSON.parse(raw); }
+  catch { return `Error: artifact ${artifact.id} is not JSON, so query cannot read it. Use grep, or offset/limit.`; }
+
+  const pathText = String(path ?? '');
+  const rows = pathText ? at(data, pathText) : data;
+  if (!Array.isArray(rows)) {
+    if (rows === undefined && pathText && !exists(data, pathText)) {
+      const top = data && typeof data === 'object' && !Array.isArray(data) ? Object.keys(data).join(', ') : kind(data);
+      return `Error: path "${pathText}" does not exist; top-level keys: ${top}.`;
+    }
+    const keys = rows && typeof rows === 'object' ? `; its keys: ${Object.keys(rows).slice(0, 30).join(', ')}` : '';
+    return `Error: path "${pathText || '(top level)'}" is ${kind(rows) === 'object' || kind(rows) === 'array' ? 'an' : 'a'} ${kind(rows)}, not an array${keys}.`;
+  }
+
+  const conds: Where[] = [];
+  for (const w of where == null ? [] : Array.isArray(where) ? where : [where]) {
+    const c = w as Partial<Where>;
+    if (!c || typeof c !== 'object' || typeof c.field !== 'string' || !c.field) return 'Error: where needs a field (dot path), an op and a value.';
+    if (c.op !== '==' && c.op !== '!=') return `Error: where.op must be "==" or "!=", got ${JSON.stringify(c.op)}.`;
+    conds.push({ field: c.field, op: c.op, value: c.value });
+  }
+  if (fields != null && (!Array.isArray(fields) || fields.some((f) => typeof f !== 'string'))) {
+    return 'Error: fields must be an array of dot paths, e.g. ["metadata.name"].';
+  }
+  const pick = fields as string[] | undefined;
+
+  const hits = rows.filter((row) => conds.every((c) => (asText(at(row, c.field)) === asText(c.value)) === (c.op === '==')));
+  const filter = conds.map((c) => `${c.field} ${c.op} ${asText(c.value)}`).join(' and ');
+  const note = `query ${pathText || '(top level)'}${filter ? ` where ${filter}` : ''} · ${hits.length} of ${rows.length} row(s) match`;
+  if (!hits.length) return `${header(artifact, note)}\nEvery row was checked: none matches.`;
+
+  const out = [header(artifact, note)];
+  let used = out[0].length;
+  for (let i = 0; i < hits.length; i++) {
+    const row = hits[i];
+    const line = JSON.stringify(pick?.length ? Object.fromEntries(pick.map((f) => [f, at(row, f) ?? null])) : row);
+    if (used + line.length + 1 > budget) {
+      out.push(`… ${hits.length - i} more row(s) omitted; narrow where or ask for fewer fields.`);
+      break;
+    }
+    out.push(line);
+    used += line.length + 1;
+  }
+  return out.join('\n');
+}
+
 /** Runs one expansion. Returns a string, like every other tool result. */
 export function callExpand(args: ToolArgs, { store, chatId, budget = 8000 }: Pick<ToolContext, 'store' | 'chatId'> & { budget?: number }): string {
   const id = String(args?.artifact_id || '').trim();
@@ -206,6 +321,7 @@ export function callExpand(args: ToolArgs, { store, chatId, budget = 8000 }: Pic
   const artifact = store.messages.getArtifact(id, chatId);
   if (!artifact) return `Error: no artifact "${id}". Ids appear in the "[compacted: artifact <id> ...]" marker.`;
 
+  if (args.query != null && args.query !== '') return queryView(artifact.content, args.query, budget, artifact);
   if (args.grep) {
     const ctx = Number.isInteger(args.context_lines) ? Math.max(0, Math.min(args.context_lines, 20)) : 2;
     return grepView(artifact.content, String(args.grep), ctx, budget, artifact);
