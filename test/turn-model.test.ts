@@ -190,6 +190,16 @@ test('approvals and questions are pending until the server settles them', () => 
   assert.equal(s?.kind === 'tool' && s.state, 'no answer');
 });
 
+test('an approval for a tool pinned with alwaysAsk says so, so the prompt can leave out "Always"', () => {
+  const m = createModel();
+  beginTurn(m);
+  applyEvent(m, { type: EVENT.APPROVAL, id: 'c1', name: 'srv__run', alwaysAsk: true });
+  applyEvent(m, { type: EVENT.APPROVAL, id: 'c2', name: 'fs__write' });
+  const [pinned, plain] = m.cur?.pending || [];
+  assert.equal(pinned?.kind === 'approval' && pinned.alwaysAsk, true);
+  assert.equal(plain?.kind === 'approval' && plain.alwaysAsk, undefined);
+});
+
 test('a turn begun in anticipation leaves nothing behind when nothing landed in it', () => {
   const m = createModel();
   beginTurn(m);

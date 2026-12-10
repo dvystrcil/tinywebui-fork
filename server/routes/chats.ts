@@ -28,7 +28,7 @@ function refusedFeature(auth: Auth, { images, documentIds }: { images?: unknown;
   return null;
 }
 
-export function chatRoutes({ config, instructionsFor, modelFor, retrieval, runs, saveConfig, store, toolsFor }: Pick<RouteDeps, 'config' | 'instructionsFor' | 'modelFor' | 'retrieval' | 'runs' | 'saveConfig' | 'store' | 'toolsFor'>): Route[] {
+export function chatRoutes({ config, hub, instructionsFor, modelFor, retrieval, runs, saveConfig, store, toolsFor }: Pick<RouteDeps, 'config' | 'hub' | 'instructionsFor' | 'modelFor' | 'retrieval' | 'runs' | 'saveConfig' | 'store' | 'toolsFor'>): Route[] {
   const noChat = (res: ServerResponse) => json(res, 404, { error: 'no such chat' });
   const BUSY = 'that chat is still working; stop it first';
 
@@ -240,8 +240,10 @@ export function chatRoutes({ config, instructionsFor, modelFor, retrieval, runs,
       if (!pending) return json(res, 409, { error: 'that call is no longer waiting' });
       run!.approvals.delete(id as string);
       // "Always" rewrites tool policy, which is the tools feature's to do;
-      // without it, the answer counts as allowing this one call.
-      if (decision === 'always' && auth.features.has(FEATURE.TOOLS)) {
+      // without it, the answer counts as allowing this one call. So does it
+      // for a tool its server pins with alwaysAsk: the shared list it would
+      // be saved to would un-gate it for everyone, and it would not hold anyway.
+      if (decision === 'always' && auth.features.has(FEATURE.TOOLS) && !hub().alwaysAsks(pending.name)) {
         // Approval lists set in code cannot be saved to; allow this call only.
         try { saveConfig(setOverride(config(), pending.name, 'auto'), actor(auth)); }
         catch (err) { if (!(err instanceof LockedError)) throw err; }
