@@ -10,6 +10,7 @@ import { logger } from './log.ts';
 import { expandRefs } from './config/refs.ts';
 // Types only from config.ts: loading it here would fix its file paths before a caller sets them.
 import type { McpServerSpec, McpServers } from './config/config.ts';
+import { alwaysAskProblems } from './config/approval.ts';
 import { isBundled } from './config/bundled.ts';
 import type { ToolDef } from './harness/types.ts';
 import type { ToolArgs, ToolContext, ToolHandler } from './tools/types.ts';
@@ -334,7 +335,8 @@ export class McpHub {
 
   /** Why a server's configuration keeps it from being connected at all; retrying cannot help. */
   problems(name: string, spec: McpServerSpec): string[] {
-    return [...identityProblems(name, spec), ...serveProblems(name, spec)];
+    // A malformed alwaysAsk keeps the server off rather than connecting it ungated.
+    return [...identityProblems(name, spec), ...serveProblems(name, spec), ...alwaysAskProblems(name, spec)];
   }
 
   /**
@@ -901,6 +903,14 @@ export class McpHub {
   isGated(flatName: string, args?: ToolArgs): boolean {
     const v = this.gated.get(flatName);
     return typeof v === 'function' ? Boolean(v(args || {})) : Boolean(v);
+  }
+
+  /** True when the tool's server lists it in `alwaysAsk`: every call asks, whatever else says not to. */
+  alwaysAsks(flatName: string): boolean {
+    const route = this.routes.get(flatName);
+    if (!route) return false;
+    const list = this.servers[route.server]?.alwaysAsk;
+    return Array.isArray(list) && list.includes(route.tool);
   }
 
   /** True when this call is declared to change nothing. */

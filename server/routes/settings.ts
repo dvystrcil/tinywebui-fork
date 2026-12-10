@@ -123,6 +123,9 @@ export function settingsRoutes({ config, configFor, hub, saveConfig, toolsView }
       if (typeof name !== 'string' || !name || !oneOf(policy, ['ask', 'auto', 'default'] as const)) {
         return json(res, 400, { error: 'name and policy (ask | auto | default) are required' });
       }
+      if (hub().alwaysAsks(name)) {
+        return json(res, 409, { error: `${name} always asks: its server lists it in alwaysAsk, which is changed in mcp.json or the code config, not here` });
+      }
       saveConfig(setOverride(config(), name, policy), actor(auth));
       return json(res, 200, toolsView());
     } },
