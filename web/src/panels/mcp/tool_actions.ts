@@ -18,6 +18,8 @@ export function useToolActions() {
   const toggleTool = (name: string, disabled: boolean) => run(() => api.post<ToolsReply>('/api/tools/toggle', { name, disabled }));
   const setApproval = (name: string, policy: ToolOverride) => run(() => api.post<ToolsReply>('/api/tools/approval', { name, policy }));
   const retry = (name: string) => run(() => api.post<ToolsReply>(`/api/mcp/servers/${encodeURIComponent(name)}/retry`, {}));
+  // Reads the server's tool list again without saving mcp.json, so it works where that is set in code.
+  const reconnect = (name: string) => run(() => api.post<ToolsReply>(`/api/mcp/servers/${encodeURIComponent(name)}/reconnect`, {}));
   async function toggleServer(name: string, disabled: boolean) {
     await run(() => api.post<ToolsReply>(`/api/mcp/servers/${encodeURIComponent(name)}/toggle`, { disabled }));
     config.loadMcp(); // the raw editor's disabled: true/false has to catch up too
@@ -32,7 +34,7 @@ export function useToolActions() {
     return t.readOnly === true ? 'never (read-only)' : 'ask (may write)';
   }
 
-  return { toggleTool, setApproval, retry, toggleServer, defaultApproval };
+  return { toggleTool, setApproval, retry, reconnect, toggleServer, defaultApproval };
 }
 
 /** "5/6 on": how many of these tools the model is offered. */
