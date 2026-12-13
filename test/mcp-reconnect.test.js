@@ -50,9 +50,9 @@ test('reconnecting a server picks up a tool it added since it connected', async 
   fixture.addGrep();
   assert.equal(await hub.reload('wb'), true);
 
-  assert.deepEqual(names(hub.activeTools()), ['wb__grep', 'wb__wait'], 'the model is offered the new tool, in sorted order');
+  assert.deepEqual(names(hub.activeTools()), ['wb__grep', 'wb__wait', 'wb__whoami'], 'the model is offered the new tool, in sorted order');
   assert.equal(await hub.call('wb__grep', {}, ctx), 'found', 'and calling it is routed to the server');
-  assert.equal(hub.inventory().servers[0].tools.length, 2);
+  assert.equal(hub.inventory().servers[0].tools.length, 3);
 });
 
 test('a call in flight when the server is reconnected finishes on the old connection', async (t) => {
@@ -69,6 +69,7 @@ test('a call in flight when the server is reconnected finishes on the old connec
 
   fixture.release();
   assert.equal(await inFlight, 'waited', 'the old connection stayed open until its call answered');
+  assert.equal(hub.draining.size, 0, 'and was closed once it had');
 });
 
 test('a reconnect that cannot connect leaves the server and its tools as they were', async (t) => {
@@ -124,7 +125,7 @@ test('the reconnect route works where mcp.json is set in code, and the next turn
   fixture.addGrep();
   const res = await post('/api/mcp/servers/wb/reconnect', {});
   assert.equal(res.status, 200, JSON.stringify(res.body));
-  assert.deepEqual(res.body.servers.find((s) => s.name === 'wb').tools.map((x) => x.name), ['wb__grep', 'wb__wait']);
+  assert.deepEqual(res.body.servers.find((s) => s.name === 'wb').tools.map((x) => x.name), ['wb__grep', 'wb__wait', 'wb__whoami']);
   assert.ok((await offered('after')).includes('wb__grep'), 'the new tool is in the tool list handed to the model');
   assert.equal(existsSync(process.env.TINYWEBUI_MCP), false, 'nothing was written');
 
