@@ -26,6 +26,21 @@ export type ExecutionMode = 'parallel' | 'sequential';
 interface Install { name: string; url: string }
 
 const log = logger('mcp');
+
+type ListedTool = Awaited<ReturnType<Client['listTools']>>['tools'][number];
+
+/**
+ * The definition the model is given for a server's listed tool `t`, routed
+ * as `flat`. addTools builds the block with it and refreshHints compares the
+ * block against it, so the two cannot disagree about what "unchanged" means.
+ */
+function modelFacing(spec: McpServerSpec | undefined, flat: string, t: ListedTool): ToolDef['function'] {
+  return {
+    name: flat,
+    description: t.description || '',
+    parameters: withoutHiddenArgs(spec, (t.inputSchema as Record<string, unknown>) || { type: 'object', properties: {} })
+  };
+}
 /**
  * How long a server's readOnlyHint / idempotentHint are trusted before a call
  * to it is approved on them. Our servers are stateless (homelab#755): a
@@ -416,14 +431,7 @@ export class McpHub {
       // something new each time (a clock, a browser snapshot, a queue).
       if (t.annotations?.readOnlyHint) this.readOnly.set(flat, true);
       if (t.annotations?.readOnlyHint && t.annotations?.idempotentHint) this.idempotent.add(flat);
-      this.tools.push({
-        type: 'function',
-        function: {
-          name: flat,
-          description: t.description || '',
-          parameters: withoutHiddenArgs(spec, (t.inputSchema as Record<string, unknown>) || { type: 'object', properties: {} })
-        }
-      });
+      this.tools.push({ type: 'function', function: modelFacing(spec, flat, t) });
     }
     const order = Object.keys(this.servers).sort();
     const rank = (t: ToolDef) => {
@@ -805,9 +813,11 @@ export class McpHub {
       if (!t) { reshaped = true; continue; }
       if (t.annotations?.readOnlyHint) this.readOnly.set(flat, true);
       if (t.annotations?.readOnlyHint && t.annotations?.idempotentHint) this.idempotent.add(flat);
+      // Compared with what addTools would build from this listing now, not
+      // with the raw listing: the block has the spec's transforms applied
+      // (hiddenArgs), so the raw schema never matches it.
       const def = this.tools.find((d) => d.function.name === flat)?.function;
-      const schema = (t.inputSchema as Record<string, unknown>) || { type: 'object', properties: {} };
-      if (def && (def.description !== (t.description || '') || JSON.stringify(def.parameters) !== JSON.stringify(schema))) reshaped = true;
+      if (def && JSON.stringify(def) !== JSON.stringify(modelFacing(spec, flat, t))) reshaped = true;
     }
     if (tools.some((t) => !known.has(t.name) && !(spec && isHidden(spec, t.name)))) reshaped = true;
     if (reshaped) {

@@ -14,6 +14,7 @@ import { McpHub } from '../server/mcp.ts';
 import { Store } from '../server/store/index.ts';
 import { toolExecutor } from '../server/chat/tool_executor.ts';
 import { startMcpHttpServer } from './mcp-http-fixture.js';
+import { z } from 'zod';
 
 /** A server whose `roll` tool carries `annotations`; `port` brings it back where an old one was. */
 function startDice(annotations, port = 0, stateless = false) {
@@ -234,4 +235,80 @@ test('stateless: a server whose tool list cannot be read keeps its hints, and th
   const r = await viaExecutor(s.hub, 'dice__roll', 'deny');
   assert.deepEqual(r.asked, ['dice__roll']);
   s.fixture = await startDice({}, Number(port), true);
+});
+
+/* ---------- a server with hiddenArgs: only a real change is reported ---------- */
+
+// refreshHints compares what the server lists now with the tool block the
+// model was given. That block is built with the server's transforms applied
+// (hiddenArgs removed from every schema), so the comparison must apply them
+// too, or every hint refresh of such a server warns that its tool list
+// changed, and the Reconnect it suggests cannot clear the warning.
+
+/** A stateless server whose one tool is built from `shape` on every request, so a test can edit it in place. */
+async function hiddenOn(t, shape) {
+  const fixture = await startMcpHttpServer({
+    stateless: true,
+    setup: (server) => server.registerTool('list', {
+      description: shape.description,
+      inputSchema: shape.inputSchema()
+    }, async (args) => ({ content: [{ type: 'text', text: JSON.stringify(args) }] }))
+  });
+  const hub = new McpHub({ fx: { url: fixture.url, hiddenArgs: ['baseUrl'] } });
+  await hub.connect();
+  t.after(async () => { await hub.close(); await fixture.close(); });
+  return hub;
+}
+
+const listShape = () => ({
+  description: 'Lists things.',
+  inputSchema: () => ({ name: z.string().optional(), baseUrl: z.string().optional() })
+});
+
+/** The "tool list changed" warnings `run` logs. */
+async function reshapeWarnings(t, run) {
+  // The logger holds console.error from load time, so the lines are caught where it writes them.
+  const writes = t.mock.method(process.stderr, 'write', () => true);
+  try { await run(); } finally { writes.mock.restore(); }
+  return writes.mock.calls.map((c) => String(c.arguments[0])).filter((l) => l.includes('its tool list changed'));
+}
+
+test('hiddenArgs: an unchanged tool list is not reported as changed when hints are re-read', async (t) => {
+  const hub = await hiddenOn(t, listShape());
+  assert.equal('baseUrl' in hub.tools.find((d) => d.function.name === 'fx__list').function.parameters.properties, false);
+  const warned = await reshapeWarnings(t, () => hub.refreshHints('fx', hub.clients.get('fx')));
+  assert.deepEqual(warned, []);
+});
+
+test('hiddenArgs: a description edited on the server is still reported', async (t) => {
+  const shape = listShape();
+  const hub = await hiddenOn(t, shape);
+  shape.description = 'Lists things, now sorted.';
+  const warned = await reshapeWarnings(t, () => hub.refreshHints('fx', hub.clients.get('fx')));
+  assert.equal(warned.length, 1);
+});
+
+test('hiddenArgs: a schema edited on the server is still reported', async (t) => {
+  const shape = listShape();
+  const hub = await hiddenOn(t, shape);
+  shape.inputSchema = () => ({ name: z.string().optional(), limit: z.number().optional(), baseUrl: z.string().optional() });
+  const warned = await reshapeWarnings(t, () => hub.refreshHints('fx', hub.clients.get('fx')));
+  assert.equal(warned.length, 1);
+});
+
+test('hiddenArgs: a change to a hidden argument alone is not reported, since the model never sees it', async (t) => {
+  const shape = listShape();
+  const hub = await hiddenOn(t, shape);
+  shape.inputSchema = () => ({ name: z.string().optional(), baseUrl: z.string().url().optional() });
+  const warned = await reshapeWarnings(t, () => hub.refreshHints('fx', hub.clients.get('fx')));
+  assert.deepEqual(warned, []);
+});
+
+test('hiddenArgs: after a Reconnect (reload), an unchanged server is not reported as changed', async (t) => {
+  const shape = listShape();
+  const hub = await hiddenOn(t, shape);
+  shape.description = 'Lists things, now sorted.';
+  assert.equal(await hub.reload('fx'), true);
+  const warned = await reshapeWarnings(t, () => hub.refreshHints('fx', hub.clients.get('fx')));
+  assert.deepEqual(warned, [], 'the Reconnect the warning asks for clears it');
 });
