@@ -43,7 +43,8 @@ export type Entry =
   | { kind: 'note', id: string, text: string }
   | { kind: 'usage', id: string, raw: RawUsage };
 
-export type Approval = { kind: 'approval', callId: string, name: string };
+/** alwaysAsk: the tool's server pins it to ask every time, so "Always allow" is not offered. */
+export type Approval = { kind: 'approval', callId: string, name: string, alwaysAsk?: true };
 export type Question = {
   kind: 'question', callId: string | null, qid: string, question: string,
   choices: string[], allowFreeText: boolean, deadline: number | null
@@ -275,7 +276,7 @@ const HANDLERS: Record<EventType, Handler> = {
     const s = step(turn, ev.id);
     if (s) s.state = 'waiting';
     if (!turn.pending.some((p) => p.kind === 'approval' && p.callId === ev.id)) {
-      turn.pending.push({ kind: 'approval', callId: ev.id, name: ev.name || s?.name || '' });
+      turn.pending.push({ kind: 'approval', callId: ev.id, name: ev.name || s?.name || '', ...(ev.alwaysAsk ? { alwaysAsk: true as const } : {}) });
     }
     turn.status = 'Waiting for your approval';
   },

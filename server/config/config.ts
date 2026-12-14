@@ -10,6 +10,7 @@ import { applySecrets, extractSecrets, mergeSecrets, refProblems, takeSecrets, t
 import { serversIdentityProblems, type IdentitySpec } from '../access/mcp_identity.ts';
 import { serveProblems, type ServeSpec } from '../mcp_serve.ts';
 import { TINYCONTEXT, TINYSEARCH } from './bundled.ts';
+import { alwaysAskProblems } from './approval.ts';
 
 export type AuthMode = 'local' | 'multiuser' | 'trusted-header';
 export type { ToolApproval };
@@ -108,6 +109,13 @@ export interface McpServerSpec {
   /** Start `command` as a local HTTP server instead of over stdio (see mcp_serve.ts). */
   serve?: ServeSpec;
   disabled?: boolean;
+  /**
+   * This server's tools (their own names, not the flattened server__tool) that
+   * ask before every call, whatever the approval mode, the tool's hints or the
+   * per-tool overrides say. Set by whoever writes mcp.json or the code config;
+   * nothing in the chat or the tools panel can turn it off (approval.ts).
+   */
+  alwaysAsk?: string[];
   [key: string]: unknown;
 }
 export type McpServers = Record<string, McpServerSpec>;
@@ -631,7 +639,8 @@ export function createConfigSource(opts: ConfigOptions = {}) {
           throw new Error(`"${name}" needs either "command" (stdio) or "url" (http)`);
         }
       }
-      const identity = [...serversIdentityProblems(servers), ...Object.entries(servers).flatMap(([n, s]) => serveProblems(n, s))];
+      const identity = [...serversIdentityProblems(servers),
+        ...Object.entries(servers).flatMap(([n, s]) => [...serveProblems(n, s), ...alwaysAskProblems(n, s)])];
       if (identity.length) throw new Error(identity.join('; '));
       // Headers and env here can hold tokens: owner-only, like the config.
       writeAtomic(mcpFile, text.endsWith('\n') ? text : text + '\n');

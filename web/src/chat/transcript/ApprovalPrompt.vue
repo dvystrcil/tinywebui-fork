@@ -37,7 +37,8 @@ const parts = computed(() => toolParts(props.pending.name));
     </details>
     <div class="prompt-actions">
       <button type="button" class="primary" :disabled="locked" @click="decide('allow')">Allow</button>
-      <button type="button" :disabled="locked" @click="decide('always')">Always allow this tool</button>
+      <!-- A tool pinned with alwaysAsk asks every time: there is no "always" to choose. -->
+      <button v-if="!pending.alwaysAsk" type="button" :disabled="locked" @click="decide('always')">Always allow this tool</button>
       <button type="button" class="quiet" :disabled="locked" @click="decide('deny')">Deny</button>
     </div>
   </div>

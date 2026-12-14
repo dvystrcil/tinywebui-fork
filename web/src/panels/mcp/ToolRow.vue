@@ -4,7 +4,7 @@ import { computed } from 'vue';
 import type { ToolOverride, ToolView } from '../../../../shared/api.ts';
 
 // Built-ins have no approval of their own; an MCP server's tools do.
-const props = defineProps<{ tool: ToolView & { approval?: ToolOverride }, readOnly: boolean, defaultApproval: string }>();
+const props = defineProps<{ tool: ToolView & { approval?: ToolOverride, alwaysAsk?: true }, readOnly: boolean, defaultApproval: string }>();
 const emit = defineEmits<{ toggle: [disabled: boolean], approval: [policy: ToolOverride] }>();
 
 const short = computed(() => props.tool.name.replace(/^[^_]+__/, ''));
@@ -29,8 +29,10 @@ const lead = (text: unknown) => (typeof text === 'string' ? text.trim().split(/\
       <span class="name">{{ short }}</span>
       <span class="desc">{{ lead(tool.description) }}</span>
       <!-- MCP tools only: built-ins never ask, so they have no approval state. -->
-      <select v-if="tool.approval" class="approval" title="Whether calls to this tool wait for your approval" :value="tool.approval"
-              :disabled="readOnly" @click.stop @change="emit('approval', ($event.target as HTMLSelectElement).value as ToolOverride)">
+      <!-- alwaysAsk is the server's entry in mcp.json speaking: fixed here. -->
+      <select v-if="tool.approval" class="approval" :value="tool.approval"
+              :title="tool.alwaysAsk ? 'Always asks: its server lists it in alwaysAsk (mcp.json), so it cannot be changed here' : 'Whether calls to this tool wait for your approval'"
+              :disabled="readOnly || tool.alwaysAsk" @click.stop @change="emit('approval', ($event.target as HTMLSelectElement).value as ToolOverride)">
         <option value="default">approval: {{ defaultApproval }}</option>
         <option value="ask">approval: always ask</option>
         <option value="auto">approval: never ask</option>

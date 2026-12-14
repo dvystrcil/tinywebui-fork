@@ -78,10 +78,13 @@ export function toolExecutor({ cfg, chatId, userId = null, store, hub, offered =
     if (allowedNow.has(name) || approvalFor(cfg, hub, name, args) === 'auto') return 'allow';
     if (unattended) return 'unattended';
     if (!approve) return 'deny';
-    emit({ type: EVENT.APPROVAL, id, name, args });
+    // A tool its server pins with alwaysAsk asks every time: "Always" then
+    // allows this call only, and the prompt is told so it can leave it out.
+    const pinned = Boolean(hub.alwaysAsks?.(name));
+    emit({ type: EVENT.APPROVAL, id, name, args, ...(pinned ? { alwaysAsk: true } : {}) });
     const decision = await approve({ id, name, args });
     emit({ type: EVENT.APPROVAL_DONE, id, name, decision });
-    if (decision === 'always') allowedNow.add(name);
+    if (decision === 'always' && !pinned) allowedNow.add(name);
     return decision === 'always' || decision === 'allow' ? 'allow' : 'deny';
   };
 
