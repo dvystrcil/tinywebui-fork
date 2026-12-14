@@ -131,3 +131,15 @@ test('the reconnect route works where mcp.json is set in code, and the next turn
 
   assert.equal((await post('/api/mcp/servers/nope/reconnect', {})).status, 404);
 });
+
+test('a reconnect keeps the server\'s hiddenTools hidden, for tools it had and tools it added', async (t) => {
+  const fixture = await startWorkbench();
+  const hub = new McpHub({ wb: { url: fixture.url, hiddenTools: ['whoami', 'grep'] } });
+  await hub.connect();
+  t.after(async () => { await hub.close(); await fixture.close(); });
+  assert.deepEqual(names(hub.activeTools()), ['wb__wait']);
+
+  fixture.addGrep();
+  assert.equal(await hub.reload('wb'), true);
+  assert.deepEqual(names(hub.activeTools()), ['wb__wait'], 'hidden before the reconnect, hidden after it');
+});
