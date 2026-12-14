@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * One MCP server's tools, inside its card: the switch that connects or
- * disconnects it, why it failed and when it tries again, its instructions,
+ * disconnects it, why it failed and when it tries again, Reconnect, its instructions,
  * and each tool with its own switch and approval.
  */
 import { useConfig } from '../../stores/config.ts';
@@ -13,7 +13,7 @@ import type { ToolsReply } from '../../../../shared/api.ts';
 defineProps<{ server: ToolsReply['servers'][number] }>();
 
 const config = useConfig();
-const { toggleTool, setApproval, retry, toggleServer, defaultApproval } = useToolActions();
+const { toggleTool, setApproval, retry, reconnect, toggleServer, defaultApproval } = useToolActions();
 const STATUS_LABEL: Record<string, string> = { ok: 'Connected', disabled: 'Off', error: 'Failed to connect' };
 const installHref = (url: string) => (/^https:\/\//.test(url) ? url : '#');
 const checked = (e: Event) => (e.target as HTMLInputElement).checked;
@@ -37,6 +37,11 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
     <div v-if="server.status === 'error'" class="tool-group-retry">
       <span v-if="server.retry">{{ server.retry.attempts }} failed attempt{{ server.retry.attempts === 1 ? '' : 's' }}{{ server.retry.nextAt ? ` · tries again at ${new Date(server.retry.nextAt).toLocaleTimeString()}` : '' }}</span>
       <button type="button" @click="retry(server.name)">Retry now</button>
+    </div>
+    <!-- The tool list is read when the server connects; a tool it gained since shows only after this. -->
+    <div v-if="server.status === 'ok'" class="tool-group-retry">
+      <span>Changed this server's tools? Reconnect to read them again.</span>
+      <button type="button" @click="reconnect(server.name)">Reconnect</button>
     </div>
     <details v-if="server.status === 'ok' && server.instructions" class="tool-group-instructions">
       <summary>Instructions</summary>

@@ -71,6 +71,25 @@ export function mcpRoutes({ auditMcp, config, hub, source, swapHub, toolsView }:
       if (!hub().servers[name]) return json(res, 404, { error: `no such server "${name}"` });
       await hub().retry(name);
       return json(res, 200, toolsView());
+    } },
+
+    // Reconnects a server with the configuration already loaded and reads its
+    // tool list again, so a tool it added since it connected reaches the
+    // model. Like retry it saves nothing, so it works where mcp.json is set in
+    // code or read-only, where saving to reconnect fails with LockedError.
+    { method: 'POST', path: /^\/api\/mcp\/servers\/([^/]+)\/reconnect$/, feature: FEATURE.TOOLS, handle: async ({ res, params: [rawName] }) => {
+      const name = decodeURIComponent(rawName);
+      const spec = hub().servers[name];
+      if (!spec) return json(res, 404, { error: `no such server "${name}"` });
+      if (spec.disabled) return json(res, 409, { error: `"${name}" is off: turn it on to connect it` });
+      try {
+        await hub().reload(name);
+      } catch (err) {
+        // The old connection and its tools are still in place.
+        log.warn(`${name}: reconnect failed: ${err.message}`);
+        return json(res, 502, { error: `could not reconnect "${name}": ${err.message}` });
+      }
+      return json(res, 200, toolsView());
     } }
   ];
 }
