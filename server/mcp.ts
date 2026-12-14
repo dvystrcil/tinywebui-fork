@@ -238,6 +238,12 @@ export class McpHub {
   retries: Map<string, Retry>;
   attaching: Map<string, Promise<boolean>>;
   retryDelay: { first: number; max: number };
+  /** Reconnects asked for from the MCP page, one per server however many clicks (reload). */
+  reloading: Map<string, Promise<boolean>>;
+  /** Calls each connection is still waiting on, so a replaced one is closed only once they answer. */
+  inFlight: Map<Client, number>;
+  /** Replaced connections waiting for their last call to answer before they close. */
+  draining: Set<Client>;
 
   /**
    * `principal(userId, claim)` is what a bound server is told for one user
@@ -298,6 +304,9 @@ export class McpHub {
     this.retries = new Map();
     this.attaching = new Map();
     this.retryDelay = { first: RETRY_FIRST_MS, max: RETRY_MAX_MS };
+    this.reloading = new Map();
+    this.inFlight = new Map();
+    this.draining = new Set();
   }
 
   /**
@@ -393,7 +402,13 @@ export class McpHub {
       quietClose(Promise.resolve(client));
       throw err;
     }
-    for (const t of tools.sort((a, b) => a.name.localeCompare(b.name))) {
+    this.addTools(name, tools);
+  }
+
+  /** Routes one server's listed tools and sorts them into the block in their server's place. */
+  addTools(name: string, tools: Awaited<ReturnType<Client['listTools']>>['tools']): void {
+    const spec = this.servers[name];
+    for (const t of [...tools].sort((a, b) => a.name.localeCompare(b.name))) {
       if (isHidden(spec, t.name)) continue;
       const flat = uniqueName(`${name}${SEP}${t.name}`, this.routes, RESERVED);
       this.routes.set(flat, { server: name, tool: t.name });
@@ -689,14 +704,76 @@ export class McpHub {
   }
 
   /**
+   * Reconnects a connected server on purpose (the MCP page's Reconnect), with
+   * the configuration this hub already holds, and reads its tool list again:
+   * the one way a tool the server added since it connected reaches the model
+   * without a restart. It writes nothing, so it works where mcp.json is set in
+   * code or mounted read-only. A server that is not connected is retried.
+   *
+   * The new connection is opened and its tools listed before anything is
+   * replaced, so a server that cannot be reached keeps its old connection
+   * and tools, and the swap itself is synchronous: no call ever sees half a
+   * tool list. The old connection is closed only once the calls already sent
+   * on it have answered (closeWhenIdle). This server's tools are rebuilt, so
+   * chats lose their prompt cache once; that is what was asked for.
+   */
+  reload(name: string): Promise<boolean> {
+    const spec = this.servers[name];
+    if (!spec || spec.disabled || this.closing || this.problems(name, spec).length) return Promise.resolve(false);
+    if (!this.clients.has(name)) return this.retry(name);
+    const pending = this.reloading.get(name);
+    if (pending) return pending;
+    const run = (async () => {
+      // A reconnect after a drop may be under way; let it finish rather than race it.
+      await this.reconnecting.get(name)?.catch(() => {});
+      const client = await this.connectClient(name, spec, spec.identity ? DISCOVERY_PRINCIPAL : null, true);
+      let tools;
+      try {
+        ({ tools } = await client.listTools());
+      } catch (err) {
+        quietClose(Promise.resolve(client));
+        throw err;
+      }
+      if (this.closing) { quietClose(Promise.resolve(client)); return false; }
+      const old = this.clients.get(name);
+      for (const [flat, route] of [...this.routes]) {
+        if (route.server !== name) continue;
+        this.routes.delete(flat);
+        this.readOnly.delete(flat);
+        this.idempotent.delete(flat);
+      }
+      const kept = new Set(this.routes.keys());
+      this.tools = this.tools.filter((t) => this.locals.has(t.function.name) || kept.has(t.function.name));
+      this.addTools(name, tools);
+      client.onclose = () => { if (!this.closing && this.clients.get(name) === client) this.dead.add(name); };
+      this.clients.set(name, client);
+      this.dead.delete(name);
+      this.hintsReadAt.set(name, Date.now());
+      this.manifests.delete(name);
+      await this.discoverManagement(name, client);
+      if (old && old !== client) this.closeWhenIdle(old);
+      log.info(`${name} reconnected: ${tools.length} tool${tools.length === 1 ? '' : 's'}`);
+      return true;
+    })().finally(() => this.reloading.delete(name));
+    this.reloading.set(name, run);
+    return run;
+  }
+
+  /** Closes a replaced connection now, or once the calls still running on it have answered. */
+  closeWhenIdle(client: Client): void {
+    if (this.inFlight.get(client)) this.draining.add(client);
+    else quietClose(Promise.resolve(client));
+  }
+
+  /**
    * Re-reads one server's tool annotations after a reconnect and updates
    * read-only / idempotent for the tools it already has. Hints decide
    * approvals and batching only; nothing here touches `tools` or `routes`,
    * so the block the model sees is byte-identical. A tool list that changed
    * shape (tools added or removed, a description or schema edited) is
    * logged and otherwise left alone: rebuilding the block would cost every
-   * chat its prompt cache without anyone asking, and saving the server in
-   * the MCP panel rebuilds it on purpose. A tool that has gone loses its
+   * chat its prompt cache without anyone asking, and Reconnect on the MCP
+   * page (reload) rebuilds it on purpose. A tool that has gone loses its
    * hints, so a call to it asks first. If the list cannot be read, the old
    * hints stand, as they did before hints were re-read at all.
    */
@@ -735,7 +812,7 @@ export class McpHub {
     if (tools.some((t) => !known.has(t.name) && !(spec && isHidden(spec, t.name)))) reshaped = true;
     if (reshaped) {
       log.warn(`${name}: its tool list changed since it connected; hints are updated, but the tools the model`
-        + ' sees stay as they were until the server is reconnected from the MCP panel');
+        + ' sees stay as they were until the server is reconnected (Reconnect on its card on the MCP page)');
     }
   }
 
@@ -1023,7 +1100,18 @@ export class McpHub {
   /** One call, with the result flattened to the text a tool message can carry. */
   async callOnce(client: Client, route: { server: string; tool: string }, flatName: string, args: ToolArgs | undefined): Promise<string> {
     const timeout = callTimeoutMs(this.servers[route.server]);
-    const res = await client.callTool({ name: route.tool, arguments: dropHiddenArgs(this.servers[route.server], args || {}) }, undefined, timeout ? { timeout } : undefined);
+    this.inFlight.set(client, (this.inFlight.get(client) ?? 0) + 1);
+    let res;
+    try {
+      res = await client.callTool({ name: route.tool, arguments: dropHiddenArgs(this.servers[route.server], args || {}) }, undefined, timeout ? { timeout } : undefined);
+    } finally {
+      const left = (this.inFlight.get(client) ?? 1) - 1;
+      if (left) this.inFlight.set(client, left);
+      else {
+        this.inFlight.delete(client);
+        if (this.draining.delete(client)) quietClose(Promise.resolve(client));
+      }
+    }
     const text = ((res.content || []) as any[])
       .map((c) => {
         if (c.type === 'text') return c.text;
@@ -1041,9 +1129,10 @@ export class McpHub {
     if (this.sweeper) clearInterval(this.sweeper);
     this.sweeper = null;
     for (const state of this.retries.values()) if (state.timer) clearTimeout(state.timer);
-    for (const client of this.clients.values()) {
+    for (const client of [...this.clients.values(), ...this.draining]) {
       try { await client.close(); } catch { /* shutting down anyway */ }
     }
+    this.draining.clear();
     for (const pool of this.pools.values()) {
       for (const entry of pool.values()) {
         try { await (await entry.client).close(); } catch { /* never opened, or already gone */ }
