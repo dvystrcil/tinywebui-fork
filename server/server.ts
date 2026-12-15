@@ -270,7 +270,11 @@ export async function start({ port = 7777, host = '127.0.0.1', ...sourceOpts }: 
     toolsView() {
       const { cfg, hub } = app;
       const inv = hub.inventory(cfg.disabledTools);
-      const mark = <T extends { name: string }>(t: T) => ({ ...t, approval: overrideFor(cfg, t.name) });
+      // A tool pinned with alwaysAsk shows as asking, and as fixed: the panel
+      // cannot change it (settings.ts refuses).
+      const mark = <T extends { name: string }>(t: T) => (hub.alwaysAsks(t.name)
+        ? { ...t, approval: 'ask' as const, alwaysAsk: true as const }
+        : { ...t, approval: overrideFor(cfg, t.name) });
       return {
         // Built-ins never ask, so they carry no approval state to show.
         internal: inv.internal,

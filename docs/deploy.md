@@ -43,13 +43,17 @@ export default {
     }
   },
   mcpServers: {
-    search: { url: 'http://tinysearch:8000/mcp' }
+    search: { url: 'http://tinysearch:8000/mcp' },
+    // `run` executes shell commands: it asks before every call, for everyone (below).
+    ops: { url: 'http://ops-mcp:8000/mcp', alwaysAsk: ['run'] }
   },
   // Admin decisions (approvals, bans) are written back here. Keep it on
   // the data volume so they survive redeploys.
   configFile: '/data/tinywebui.config.json',
 };
 ```
+
+`alwaysAsk` on a server lists tools (by their own name, without the `server__` prefix) that wait for approval before every call, whatever `toolApproval`, the tool's `readOnlyHint` or the per-tool overrides say. It is the deployment's word, not a setting: "Always allow" on the prompt allows only that one call and saves nothing, and the tools panel shows the tool as "always ask", fixed. Use it rather than putting the tool in `confirmTools` in code, which locks that whole list, so no one can save any other tool's override either. It works the same in `mcp.json`, where it is as editable as the rest of that file.
 
 Secrets come from the environment:
 

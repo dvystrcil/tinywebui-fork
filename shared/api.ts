@@ -45,7 +45,8 @@ export interface McpServerStatus {
 
 export interface ToolsReply {
   internal: ToolView[];
-  servers: (McpServerStatus & { tools: (ToolView & { approval: ToolOverride })[] })[];
+  /** alwaysAsk: its server pins it to ask before every call; the override cannot change. */
+  servers: (McpServerStatus & { tools: (ToolView & { approval: ToolOverride; alwaysAsk?: true })[] })[];
   disabledTools: string[];
   toolApproval: ToolApproval;
   /** GET /api/tools only, when someone is signed in: the servers they switched off for their own turns. */
