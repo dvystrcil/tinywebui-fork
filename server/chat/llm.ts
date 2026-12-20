@@ -6,18 +6,20 @@ import type { PrefixFingerprint, StoredUsage } from '../store/usage.ts';
 import type { Config } from '../config/config.ts';
 import type { McpHub } from '../mcp.ts';
 import type { AskOutcome, AskRequest } from '../tools/types.ts';
-import type { ChatMessage, Emit, ReasoningDetail, RequestBody, ToolCall, ToolDef, Usage } from '../harness/types.ts';
+import type { ChatMessage, Emit, Picture, ReasoningDetail, RequestBody, ToolCall, ToolDef, Usage } from '../harness/types.ts';
 import { toolExecutor, type Approve, type Hooks } from './tool_executor.ts';
 import { gatherContext, injectContext } from './context_tools.ts';
 import { afterHook } from './after_tools.ts';
 import { ASK_USER } from '../tools/ask_tool.ts';
 import { openTasksNote } from '../tools/task_tool.ts';
 import { runAgentLoop, runHooks } from '../harness/agent.ts';
+import { needsReply, REPLY_INSTRUCTION, emDashFilter, noEmDash } from '../assistant/assistant.ts';
+import type { ToolArgs } from '../tools/types.ts';
 import { repairToolHistory } from '../harness/history.ts';
 import { checkpointSource, checkpointSection, summarize } from '../harness/checkpoint.ts';
 import { harnessBlock, budgetFooter } from '../harness/prompt.ts';
 import { isOpenRouter, post, streamChunks, retryDelay, sleep, STREAM_RETRIES, StreamError } from '../harness/provider.ts';
-import { EVENT } from '../../shared/events.ts';
+import { EVENT, type RetryInfo } from '../../shared/events.ts';
 import {
   digest, planEpoch, applyEpoch, planWindow, windowRows, estimateTokens, estimateToolTokens
 } from './compact.ts';
@@ -68,6 +70,19 @@ export function swapsStubThisTurn(rows: MessageRow[], cfg: Pick<Config, 'maxTurn
     r.role === 'tool' && r.stub_text && !(turnCap > 0 && (r.content?.length ?? 0) > turnCap));
 }
 
+/** How a turn in an assistant's thread differs (resolved by runs.ts from the assistant's definition). */
+export interface AssistantRun {
+  /** Its approval preset, over the workspace's rule; null defers. */
+  policy: ((name: string, args: ToolArgs) => 'ask' | 'auto' | null) | null;
+  screenshots: boolean;
+  /** Its text never carries an em dash (noEmDash). */
+  plain: boolean;
+  /** One more request turns a report into a short message. */
+  replyPass: boolean;
+  /** Its own memory: the identity it reaches per-person servers as, or null for the person's. */
+  persona: string | null;
+}
+
 /**
  * One chat turn: decides compaction and the hard window up front, then drives
  * the generic loop in agent.js with TinyWebUI's runtime -- the provider stream,
@@ -88,11 +103,16 @@ export async function runChat({
   takeInput = null,
   // ({ question, choices, allowFreeText }) => Promise<{ answered, answer? , reason? }>:
   // puts an ask_user question to the user. Absent on unattended runs.
-  askUser = null
+  askUser = null,
+  // A thread with an assistant (assistant/assistant.ts): its own approval
+  // rule and memory identity, and a last request that turns the work into a
+  // short message. null for an ordinary chat.
+  assistant = null
 }: {
   cfg: Config; chatId: string; store: Store; tools: ToolDef[]; mcpServers?: string[] | null; hub: McpHub; emit: Emit; signal?: AbortSignal; entryId?: string | null;
   historyFromSeq?: number | null; unattended?: boolean; approve?: Approve | null; hooks?: Hooks;
   takeInput?: (() => string[] | Promise<string[]>) | null; askUser?: ((request: AskRequest) => Promise<AskOutcome>) | null;
+  assistant?: AssistantRun | null;
 }): Promise<(AssistantMessage | NewMessage)[]> {
   const maxRounds = Math.max(1, cfg.maxToolRounds || 12);
   const operatorPrompt = cfg.systemPrompt;
@@ -233,7 +253,7 @@ export async function runChat({
     ctx: { store, chatId, userId, budget: cfg.expandCharBudget || 8000, unattended, askUser: null }
   });
   const allHooks: Hooks = follow ? { ...hooks, afterToolCall: [follow, ...(hooks.afterToolCall || [])] } : hooks;
-  const tools_ = toolExecutor({ cfg, chatId, userId, store, hub, offered: tools.map((t) => t.function.name), emit, unattended, approve, askUser, footer: (round) => budgetFooter(round, maxRounds) + openTasksNote(store.chats.listTasks(chatId)), hooks: allHooks, signal });
+  const tools_ = toolExecutor({ cfg, chatId, userId, store, hub, offered: tools.map((t) => t.function.name), policy: assistant?.policy ?? null, screenshots: assistant ? assistant.screenshots : true, persona: assistant?.persona ?? null, emit, unattended, approve, askUser, footer: (round) => budgetFooter(round, maxRounds) + openTasksNote(store.chats.listTasks(chatId)), hooks: allHooks, signal });
   const saved: { assistant: AssistantMessage; seq: number }[] = [];
   const appended = await runAgentLoop<AssistantMessage, NewMessage>({
     messages: injectContext(working, contextBlocks),
@@ -241,8 +261,8 @@ export async function runChat({
     signal,
     runtime: {
       onEvent: emit,
-      streamTurn: ({ messages, lastCall }) => streamTurn({
-        cfg, entryId, chatId, store, emit, signal, disabled, tools, epochIndex, messages, lastCall, stubSwap,
+      streamTurn: ({ messages, lastCall, pictures }) => streamTurn({
+        cfg, entryId, chatId, store, emit, signal, disabled, tools, epochIndex, messages, lastCall, pictures, stubSwap, plain: Boolean(assistant?.plain),
         attributionContext: { systemParts, owner },
         onSaved: (assistant, seq) => saved.push({ assistant, seq })
       }),
@@ -267,6 +287,23 @@ export async function runChat({
       }
     }
   });
+  // The assistant's reply: the work above ends in a full answer; one more
+  // request turns it into the short message the person reads. Same tools and
+  // prefix (tool_choice none), so it mostly reads from the cache. The full
+  // answer stays stored, and is folded into the activity like any note.
+  const draft = saved.at(-1);
+  if (assistant?.replyPass && draft && !draft.assistant.tool_calls?.length && !signal?.aborted
+      && needsReply(String(draft.assistant.content ?? ''), saved.some((x) => x.assistant.tool_calls?.length))) {
+    const replyRequest = [...repairToolHistory(load().map((r) => toWire(r))), { role: 'user' as const, content: REPLY_INSTRUCTION }];
+    emit({ type: EVENT.REPLY });
+    const reply = await streamTurn({
+      cfg, entryId, chatId, store, emit, signal, disabled, tools, epochIndex, messages: replyRequest, lastCall: true, stubSwap, plain: assistant.plain,
+      attributionContext: { systemParts, owner },
+      onSaved: (a, seq) => saved.push({ assistant: a, seq })
+    });
+    appended.push(reply);
+  }
+
   // Hand the client the exact turns we appended -- including tool calls
   // and results -- so the next request replays an identical prefix.
   // The last reply is only known to be the answer once the run has ended.
@@ -343,14 +380,18 @@ export function prefixFingerprint(body: Pick<RequestBody, 'tools' | 'messages'>,
   return { tools, chain, matched, previous: previous ? previous.length : null };
 }
 
-async function streamTurn({ cfg, entryId, chatId, store, emit, signal, disabled, tools, epochIndex, messages, lastCall, stubSwap, attributionContext, onSaved }: {
+async function streamTurn({ cfg, entryId, chatId, store, emit, signal, disabled, tools, epochIndex, messages, lastCall, pictures, stubSwap, attributionContext, onSaved, plain = false }: {
+  // plain: the assistant chat's, whose text never carries an em dash (noEmDash).
+  plain?: boolean;
   cfg: Config; entryId: string | null; chatId: string; store: Store; emit: Emit; signal?: AbortSignal; disabled: Set<string>; tools: ToolDef[];
   epochIndex: number; messages: ChatMessage[]; lastCall: boolean; stubSwap: boolean;
+  // The newest pictures tools made this run; the reply pass sends none, since it only writes text.
+  pictures?: Picture[];
   attributionContext: Parameters<typeof attributeRequest>[1]; onSaved?: (assistant: AssistantMessage, seq: number) => void;
 }): Promise<AssistantMessage> {
   let input: InputEstimate | undefined;
   let prefix: PrefixFingerprint | undefined;
-  const request = () => post(cfg, { turn: messages, tools, lastCall, epochIndex, chatId,
+  const request = () => post(cfg, { turn: messages, tools, lastCall, epochIndex, chatId, pictures,
     onRequest: (body) => {
       input = attributeRequest(body, attributionContext);
       prefix = prefixFingerprint(body, lastChains.get(chatId));
@@ -380,6 +421,7 @@ async function streamTurn({ cfg, entryId, chatId, store, emit, signal, disabled,
   for (let attempt = 0; ; attempt++) {
     content = ''; reasoning = ''; reasoningDetails = []; toolCalls = [];
     usage = null; provider = null; finishReason = null;
+    const dashes = plain ? emDashFilter() : null;
     // post() has already spent its own retries on anything before the stream.
     const res = await request();
     try {
@@ -411,7 +453,8 @@ async function streamTurn({ cfg, entryId, chatId, store, emit, signal, disabled,
         }
         if (delta.content) {
           content += delta.content;
-          emit({ type: EVENT.TEXT, delta: delta.content });
+          const shown = dashes ? dashes.push(delta.content) : delta.content;
+          if (shown) emit({ type: EVENT.TEXT, delta: shown });
         }
         for (const tc of delta.tool_calls || []) {
           const slot = (toolCalls[tc.index] ||= { id: '', type: 'function', function: { name: '', arguments: '' } });
@@ -420,6 +463,8 @@ async function streamTurn({ cfg, entryId, chatId, store, emit, signal, disabled,
           if (tc.function?.arguments) slot.function.arguments += tc.function.arguments;
         }
       }
+      const rest = dashes?.flush();
+      if (rest) emit({ type: EVENT.TEXT, delta: rest });
       break;
     } catch (err) {
       if (signal?.aborted) throw err;
@@ -427,7 +472,10 @@ async function streamTurn({ cfg, entryId, chatId, store, emit, signal, disabled,
         throw new Error(`The model's reply broke off part-way (${err.message}).`
           + (content ? ' Retry to run this round again.' : ''));
       }
-      emit({ type: EVENT.NOTICE, text: `Reply stream failed (${err.message}) — retrying the round (${attempt + 1}/${STREAM_RETRIES}).` });
+      emit({
+        type: EVENT.NOTICE, text: `Reply stream failed (${err.message}) — retrying the round (${attempt + 1}/${STREAM_RETRIES}).`,
+        retry: { attempt: attempt + 1, of: STREAM_RETRIES } satisfies RetryInfo
+      });
       await sleep(retryDelay(null, attempt + 1), signal);
     }
   }
@@ -458,6 +506,9 @@ async function streamTurn({ cfg, entryId, chatId, store, emit, signal, disabled,
     emit({ type: EVENT.TEXT, delta: content });
   }
 
+  // The model's own text is what it is billed and attributed on (above);
+  // what is kept and replayed is what the person saw.
+  if (plain) content = noEmDash(content);
   const assistant = { role: 'assistant', content: content || null } as AssistantMessage;
   // Keep both: `reasoning_details` is what the provider needs echoed back,
   // `reasoning` is the plain text the transcript replays from. Storing only

@@ -1,6 +1,9 @@
 /**
  * The chat on screen: its transcript model, the run streaming into it, and
- * what is typed, queued or held for it. A run is the server's -- it outlives
+ * what is typed, queued or held for it. What is typed belongs to its chat:
+ * switching chats puts it aside and brings back the next one's (in memory, as
+ * held follow-ups are, so a switch keeps it and a reload does not). A run is
+ * the server's -- it outlives
  * this tab -- so the page only ever follows one: by sending, or by rejoining
  * a run already in flight from the top of its event buffer.
  */
@@ -10,9 +13,10 @@ import { api, type ApiError } from '../core/api.ts';
 import { events } from '../core/sse.ts';
 import { newId } from '../core/id.ts';
 import {
-  createModel, applyEvent, replay, finishTurn, beginTurn, addUser, UPLOADING, addError as modelError, adoptSeqs,
-  type Model, type StreamEvent, type StoredMessage, type Img, type QueueItem
+  createModel, applyEvent, replay, finishTurn, beginTurn, addUser, UPLOADING, addError as modelError, adoptSeqs, retryPayload,
+  type Model, type StreamEvent, type StoredMessage, type Img, type QueueItem, type UserItem, type Turn
 } from '../model/turn_model.ts';
+import { ASSISTANT_KIND, type ReplyRef } from '../../../shared/assistant.ts';
 import { EVENT } from '../../../shared/events.ts';
 import { useSession } from './session.ts';
 import { useChats } from './chats.ts';
@@ -45,6 +49,14 @@ export type HistoryAction =
 
 export const useChat = defineStore('chat', () => {
   const model = ref<Model>(createModel());
+  /** What the open chat is: null for an ordinary chat, 'assistant' for the person's assistant. */
+  const kind = ref<string | null>(null);
+  /** The open chat is a thread with an assistant: a messenger. */
+  const messenger = computed(() => kind.value === ASSISTANT_KIND);
+  /** Which assistant that thread is with. */
+  const assistantId = ref<string | null>(null);
+  /** The earlier message the one being written answers (the assistant chat). */
+  const replyTo = ref<ReplyRef | null>(null);
   /** A turn is streaming into this view right now. */
   const busy = ref(false);
   /** The id of a chat being opened, while its history loads. */
@@ -57,6 +69,9 @@ export const useChat = defineStore('chat', () => {
   // Follow-ups held in the browser per chat until their send is clicked. They
   // survive switching chats, not a reload.
   const held = reactive(new Map<string, Held[]>());
+  // Unsent text of the chats not on screen, by chat id ('' for a new chat).
+  // Read only on a switch, so it need not be reactive.
+  const drafts = new Map<string, string>();
 
   // The fetch reading a run's stream belongs to whichever view started it;
   // switching chats aborts it (the run goes on server-side).
@@ -222,10 +237,23 @@ export const useChat = defineStore('chat', () => {
 
   /* ---------- switching chats ---------- */
 
+  /** Puts what is typed aside for the chat on screen and brings back `next`'s. */
+  function swapDraft(next: string) {
+    const here = chatId.value ?? '';
+    if (here === next) return;
+    if (draft.value.trim()) drafts.set(here, draft.value); else drafts.delete(here);
+    draft.value = drafts.get(next) ?? '';
+    drafts.delete(next);
+  }
+
   function newChat({ url = true, folder = null as string | null } = {}) {
     cancelLoad();
     leaveView();
+    swapDraft('');
     model.value = createModel();
+    kind.value = null;
+    assistantId.value = null;
+    replyTo.value = null;
     draftFolder.value = folder;
     editing.value = null;
     useAttachments().reset();
@@ -270,6 +298,7 @@ export const useChat = defineStore('chat', () => {
     draftFolder.value = null;
     // Built outside reactivity, then swapped in whole: replaying a long chat
     // through a proxy would cost far more than the swap.
+    if (!resume) swapDraft(found.id);
     const m = createModel({ id: found.id, title: found.title });
     // Mid-turn, the server hands back only the settled part of the transcript;
     // the rest arrives as events, exactly as it did for the tab that started it.
@@ -277,6 +306,9 @@ export const useChat = defineStore('chat', () => {
     m.queue = found.queued || [];
     m.tasks = found.tasks || [];
     model.value = m;
+    kind.value = found.kind ?? null;
+    assistantId.value = found.assistantId ?? null;
+    if (!resume) replyTo.value = null;
     editing.value = null;
     // No images endpoint: every image rides on the user message that attached it.
     const images = (found.messages || [])
@@ -328,9 +360,12 @@ export const useChat = defineStore('chat', () => {
     // still uploading until then, rather than nothing showing at all.
     const staged = [...attachments.pending];
     const message = text || (staged.some((s) => s.isImage) && !staged.some((s) => !s.isImage) ? '(attached image)' : '(attached document)');
+    const reply = replyTo.value;
+    replyTo.value = null;
     addUser(m, message, null,
       staged.filter((s) => !s.isImage).map((s) => ({ id: `${UPLOADING}${s.key}`, filename: stagedName(s), char_len: 0 })),
-      staged.flatMap((s) => (s.isImage && s.normalized ? [{ filename: s.file?.name, mime: s.normalized.mime, dataBase64: s.normalized.data }] : [])));
+      staged.flatMap((s) => (s.isImage && s.normalized ? [{ filename: s.file?.name, mime: s.normalized.mime, dataBase64: s.normalized.data }] : [])),
+      { reply, at: Date.now() });
     const shown = m.items[m.items.length - 1];
     const takeBack = () => { const at = m.items.indexOf(shown); if (at >= 0) m.items.splice(at, 1); };
 
@@ -350,7 +385,10 @@ export const useChat = defineStore('chat', () => {
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ chatId: id, message, documentIds: docs.map((d) => d.id), images, thinking: useSession().thinkingPick, ...(folder ? { folder } : {}) }),
+        body: JSON.stringify({
+          chatId: id, message, documentIds: docs.map((d) => d.id), images, thinking: useSession().thinkingPick,
+          ...(folder ? { folder } : {}), ...(reply ? { replyTo: { seq: reply.seq, to: reply.to } } : {})
+        }),
         signal: ctrl.signal
       });
       if (!res.ok) {
@@ -482,6 +520,36 @@ export const useChat = defineStore('chat', () => {
     await openChat(id, { url: false });
   }
 
+  /**
+   * The question before a failed turn, when that turn is the chat's last and
+   * can be asked again from its error. Not in an assistant thread, whose
+   * history is never rewritten.
+   */
+  function failedQuestion(turnId: string): (UserItem & { seq: number }) | null {
+    const items = model.value.items;
+    const at = items.findIndex((i) => i.id === turnId);
+    if (at < 0 || messenger.value || items.slice(at + 1).some((i) => i.kind === 'user' || i.kind === 'turn')) return null;
+    const q = items.slice(0, at).reverse().find((i): i is UserItem => i.kind === 'user');
+    return q && q.seq != null ? { ...q, seq: q.seq } : null;
+  }
+
+  /**
+   * Try again, from a failed turn's error. A turn that never got anywhere has
+   * nothing to lose, so it goes at once; one that did work first says what
+   * asking again will throw away, as a retry from the question does.
+   */
+  async function retryFailed(turnId: string) {
+    const q = failedQuestion(turnId);
+    if (!q || busy.value) return;
+    const turn = model.value.items.find((i): i is Turn => i.id === turnId && i.kind === 'turn');
+    const payload = retryPayload(q);
+    if (turn && (turn.answer || turn.activity.some((e) => e.kind === 'tool'))) {
+      await askAction({ kind: 'retry', itemId: q.id, seq: q.seq, payload });
+      return;
+    }
+    await rewind(payload);
+  }
+
   /* ---------- changing the history: asked, confirmed, then done ---------- */
 
   /** The question being edited in place (its item id): one at a time, as they share one staging lane. */
@@ -600,10 +668,26 @@ export const useChat = defineStore('chat', () => {
     else newChat({ url: false });
   }
 
+  /**
+   * The person's reaction to the answer the message at `seq` got; the same
+   * emoji again takes it back. Shown at once, put back if the server refuses.
+   */
+  async function react(seq: number, emoji: string) {
+    const item = model.value.items.find((i): i is UserItem => i.kind === 'user' && i.seq === seq);
+    const id = model.value.chat.id;
+    if (!item || !id) return;
+    const before = item.reactions.user;
+    const next = before === emoji ? null : emoji;
+    item.reactions = { ...item.reactions, user: next ?? undefined };
+    try { await api.post(`/api/chats/${encodeURIComponent(id)}/reactions`, { seq, emoji: next }); }
+    catch (err) { item.reactions = { ...item.reactions, user: before }; addError(`Could not react (${err.message})`); }
+  }
+
   return {
+    kind, messenger, assistantId, replyTo, react,
     model, busy, loading, draft, draftFolder, focusTick, chatId, empty, heldHere,
     addError, newChat, openChat, send, stop, queueInput, holdInput, dropHeld, sendHeld, removeQueued,
-    approve, answer, rewind, init, start,
+    approve, answer, rewind, failedQuestion, retryFailed, init, start,
     action, askAction, cancelAction, confirmAction, editing, beginEdit
   };
 });

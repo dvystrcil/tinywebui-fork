@@ -38,6 +38,91 @@ browser ── page (Vue, web/) ──HTTP/SSE──▶ server (Node, server/) �
    pure reducer (`web/src/model/turn_model.ts`). Stored history replays
    through the same reducer, so a reloaded chat looks exactly like the live one.
 
+Each chat keeps the model it runs on: the one its first turn used, or one
+picked while it is open. A pick elsewhere, or a new default, never moves it.
+While the model is still enabled and the person's role still allows it, the
+chat stays on it; otherwise it falls back to the person's default.
+
+### Assistants
+
+An assistant is a persona someone talks to in a messenger thread of their own:
+Tiny is built in, and people make their own (on the page, from a file, or by
+asking the model through `manage_assistant`). A thread is an ordinary chat
+underneath, run by the same loop. What an assistant changes is decided in one
+place, `server/assistant/assistant.ts`, from its definition:
+
+- **Who it is.** Its persona is added to the system prompt.
+- **What it may use.** Only the tools and MCP servers it names, out of what the
+  person may use. The harness's own tools always stay.
+- **When it asks.** Its approval preset decides before the workspace's rule.
+  Tiny's, `browse`, reads and moves around pages freely and asks before it
+  types, chooses or presses keys in one.
+- **What it remembers.** With a memory of its own, per-person MCP servers see it
+  as a separate identity of the same person, so its data stays apart.
+- **How it answers.** After the work, one more request without tools turns a
+  report-shaped answer into the short message the person reads. The full
+  answer stays stored, folded into the activity.
+- **When it speaks first.** A daily check-in is an ordinary automation in the
+  thread. When there is nothing worth saying, it answers `NOTHING_TODAY` and
+  stays out of sight.
+
+A definition from outside (the page, a file, the CLI, the model) is checked
+field by field in `assistant/definition.ts` before it is stored, and an unknown
+field is named rather than dropped. An assistant shared with everyone takes
+permission to change the workspace; deleting one keeps its threads as
+ordinary chats.
+
+### What the model makes
+
+`create_file` and `generate_image` store a file in the chat (`outputs`) and
+answer with a note naming it. The model reads the note as the result of its
+call; the page finds the same note and draws a card under the answer. Nothing
+the model wrote runs on the app's origin: a page it wrote is shown as its
+source, an SVG is served with a policy that runs nothing, and a download is an
+attachment. A generated image is kept only if its bytes are an image, whatever
+the provider says it sent.
+
+The links to the pages a reply used get their sites' icons. Every person's
+page reads them, so only the bundled TinySearch may supply them, or a server
+its admin marks `siteIcons: true`.
+
+### Pictures from tools
+
+A tool's picture goes where its MCP `audience` says (`callOnce` in
+`server/mcp.ts`). A picture for the person, such as a browser screenshot, is
+shown live on the page and never reaches the model. A picture for the model
+reaches it differently from an image a person attaches: it is never stored.
+The loop keeps the newest pictures of the run (`runAgentLoop`), and each
+request carries them as its last message, after the rolling cache breakpoint
+(`pictureTail` in `harness/provider.ts`). A newer picture replaces the old one
+there, so nothing a cache holds ever changes, and the picture of a page that
+moved on is not paid for again. The tool's text gets one fixed line,
+`[The tool returned a picture.]`, the same whichever model reads it. A model
+whose entry takes no images is never sent a picture. One that refuses them
+anyway has them dropped for the rest of the run, like a knob the provider
+refuses, and the turn goes on from the text.
+
+### Images people attach
+
+An image goes to the model as the picture and nothing more. The browser
+prepares it first (`web/src/core/image_prep.ts`): it turns a phone photo the
+way up it was taken, scales it so its longest side is at most 2048 px (what
+vision models read; they scale anything larger down themselves), and encodes
+it again, which drops the camera's metadata. A 48-megapixel photo leaves as a
+few hundred kilobytes instead of being refused for its size. A HEIC the
+browser cannot decode (outside Safari) is converted by the server and comes
+back through the same steps.
+
+The server does not rely on that. Every uploaded image is identified by its
+bytes, never by the type it was sent with, and its container is rewritten
+without metadata (`server/files/image_metadata.ts`): EXIF, XMP, comments,
+text chunks, and whatever a phone appends after a JPEG's end, such as a motion
+photo's video. Only a JPEG's orientation is kept, so it still shows upright.
+The pixels are not touched, and an image that cannot be read through to its
+end is refused rather than forwarded. Images stored before this existed were
+cleaned once, at the first start that had it. There is no setting to turn it
+off: nothing a model needs is in what it removes.
+
 ### Who may do what
 
 The route table is also the permission table. Each route declares the feature
@@ -48,15 +133,18 @@ so it cannot fall back to seeing everyone's.
 ### Where data lives
 
 All SQL is in `server/store/`, one file per area: chats, messages, documents,
-usage, automations, users. An area that needs another's data calls that area,
+usage, automations, users, assistants, outputs and the rest. An area that needs another's data calls that area,
 never its tables. Configuration lives in files rather than the database:
 `tinywebui.config.json` for the deployment's shape, and the owner-only
 `tinywebui.secrets.json` for keys.
 
 A person's data leaves and comes back as a backup file (`server/transfer/`):
-their chats with tool output and usage, folders, automations and preferences.
-Uploaded files are not included. Import never overwrites anything. A chat
-already there is skipped, so importing the same file twice changes nothing.
+their chats with tool output, usage and the model each ran on, the files and
+images the model made in them, their own assistants, folders, automations and
+preferences. Uploaded files are not included: the person has their own copies.
+Import never overwrites anything. A chat already there is skipped, so
+importing the same file twice changes nothing; the model's files come in
+under new ids, with the notes that name them rewritten.
 
 ## What it survives
 
@@ -130,7 +218,9 @@ So there are two kinds of size rule, and each has its own tool:
 
 - **The device and the shell around the content** are `@media`, at two
   widths. Below 720px the sidebar becomes a drawer, and settings and the file
-  viewer go full screen. Below 640px, or on any touch screen, buttons grow to
+  viewer go full screen. Settings then shows one screen at a time: its list of
+  sections, grouped, then the section picked with a way back. A strip of tabs
+  scrolling sideways hid most of them (Models was the sixth, out of sight). Below 640px, or on any touch screen, buttons grow to
   44px and the composer's menus become a sheet along the bottom.
 - **Everything about how much room the content has** is `@container`. Each
   place content is laid out in is a size container: the chat column (`main`),
@@ -162,6 +252,16 @@ top of each other, or a rail over the transcript. It needs Chrome, so it is
 not part of `npm test`; run it before shipping a change to the page.
 
 ### One of each
+
+- **One order in the sidebar:** New chat; a Chats | Assistants switch that
+  says which list shows (it is not a page, so it is never "selected" beside
+  one); the list; and at the foot the pages about your own things, Files and
+  MCP, over your account (settings, log out). When Assistants, Files and MCP
+  were rows in one nav, two of them could look selected at once.
+- **One control per job in the composer:** the paperclip attaches (files,
+  images, a photo, files from earlier chats), Tools switches what the model
+  may use and says how many are on, and the chip picks the model. One `+`
+  holding all of it hid the tools behind the attachments.
 
 - **One header per panel, and only a header:** the title, sub-page tabs where a
   page has them, a save status and the close ×. The title matches the panel's

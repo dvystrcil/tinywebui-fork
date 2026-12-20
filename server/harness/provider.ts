@@ -1,5 +1,6 @@
 /* The provider side of a turn: request shape, prompt caching, retries and the SSE stream. */
-import { EVENT } from '../../shared/events.ts';
+import { EVENT, type RetryInfo } from '../../shared/events.ts';
+import { levelWord } from '../../shared/settings.ts';
 import type {
   CacheDirective, CacheMode, ChatMessage, Chunk, Emit, ProviderConfig, ReasoningReplay, RequestBody, RequestPlan,
   ThinkingLevel, ThinkingSend, WireMessage
@@ -119,7 +120,8 @@ export function reasoningReplay(cfg: ProviderConfig): Exclude<ReasoningReplay, '
 }
 
 // Token budgets for an endpoint that takes a budget rather than a level.
-const THINKING_BUDGET = { low: 2048, medium: 8192, high: 24576 } as const;
+// minimal is Anthropic's smallest budget; max leaves room under a 64k output limit.
+const THINKING_BUDGET = { minimal: 1024, low: 2048, medium: 8192, high: 24576, xhigh: 32768, max: 49152 } as const;
 // Room left for the answer itself when a budget forces max_tokens up.
 const ANSWER_ROOM = 8192;
 
@@ -141,10 +143,12 @@ export function thinkingStyle(cfg: ProviderConfig): Exclude<ThinkingSend, 'auto'
 
 function applyThinking(body: RequestBody, cfg: ProviderConfig, level: ThinkingLevel) {
   const merged = (key: string) => (body[key] && typeof body[key] === 'object' ? body[key] as Record<string, unknown> : {});
+  // The model's own word for the level when it names one, sent as is; else the level's name.
+  const effort = cfg.thinkingValue || levelWord(level);
   switch (thinkingStyle(cfg)) {
     case 'openrouter':
       // Merged, so reasoning settings in extraBody (exclude, say) survive.
-      body.reasoning = { ...merged('reasoning'), effort: level === 'off' ? 'none' : level };
+      body.reasoning = { ...merged('reasoning'), effort };
       return;
     case 'anthropic': {
       if (level === 'off') { body.thinking = { type: 'disabled' }; return; }
@@ -158,7 +162,7 @@ function applyThinking(body: RequestBody, cfg: ProviderConfig, level: ThinkingLe
       body.chat_template_kwargs = { ...merged('chat_template_kwargs'), enable_thinking: level !== 'off' };
       return;
     default:
-      body.reasoning_effort = level === 'off' ? 'none' : level;
+      body.reasoning_effort = effort;
   }
 }
 
@@ -266,16 +270,42 @@ const OPTIONAL = [
   { probe: /reasoning_effort|\breasoning\b|thinking|budget_tokens|chat_template_kwargs/i, drop: 'thinking' }
 ];
 
+/** What the picture tail says it is. A constant, like every byte the model is sent twice. */
+export const PICTURE_TAIL_TEXT = 'The page as it looks now, from the last tool call. Not a message from the user.';
+
+/**
+ * The newest pictures tools made this run, as one message after all the rest,
+ * or null when there are none to send. They are never part of the history:
+ * each request carries only the current ones, at its very end, behind the
+ * rolling cache breakpoint (markBreakpoint marks text, never this message).
+ * So a picture replaced by a newer one changes only the last message, and
+ * nothing a cache already holds; a picture kept in the history instead would
+ * be paid for on every later request, or break the cache when taken out.
+ * A model that does not take pictures (cfg.images false), or refused them
+ * once this run, gets none: what reaches it is only the tools' text.
+ */
+function pictureTail(cfg: ProviderConfig, pictures: RequestPlan['pictures'], disabled: Set<string>): WireMessage | null {
+  if (!pictures?.length || cfg.images === false || disabled.has('pictures')) return null;
+  return {
+    role: 'user',
+    content: [
+      { type: 'text', text: PICTURE_TAIL_TEXT },
+      ...pictures.map((p) => ({ type: 'image_url', image_url: { url: `data:${p.mime};base64,${p.data}` } }))
+    ]
+  };
+}
+
 /** Builds one request body, leaving out whatever this endpoint has refused. */
-export function buildBody(cfg: ProviderConfig, { turn, tools, lastCall, epochIndex, chatId, relax }: RequestPlan,
+export function buildBody(cfg: ProviderConfig, { turn, tools, lastCall, epochIndex, chatId, relax, pictures }: RequestPlan,
   disabled: Set<string>): RequestBody {
+  const messages = buildMessages(disabled.has('cache') ? { ...cfg, cache: false } : cfg, turn, epochIndex);
+  const tail = pictureTail(cfg, pictures, disabled);
+  if (tail) messages.push(tail);
   const body: RequestBody = {
     // Gateway-specific routing/knobs first, so nothing below can be clobbered.
     ...(cfg.extraBody || {}),
     model: cfg.model,
-    messages: buildMessages(
-      disabled.has('cache') ? { ...cfg, cache: false } : cfg, turn, epochIndex
-    ),
+    messages,
     stream: true
   };
 
@@ -383,7 +413,7 @@ export async function post(cfg: ProviderConfig, plan: RequestPlan, signal: Abort
     // finishing the turn is. Retry elsewhere immediately rather than waiting.
     if (pinned && !relaxed && retries >= RELEASE_PIN_AFTER) {
       relaxed = true;
-      emit({ type: EVENT.NOTICE, text: `${why} — releasing the provider pin (cache will be cold).` });
+      emit({ type: EVENT.NOTICE, text: `${why} — releasing the provider pin (cache will be cold).`, retry: { attempt: retries, of: MAX_RETRIES } satisfies RetryInfo });
       return true;
     }
     if (retries < MAX_RETRIES) {
@@ -391,7 +421,8 @@ export async function post(cfg: ProviderConfig, plan: RequestPlan, signal: Abort
       const wait = retryDelay(res, retries);
       emit({
         type: EVENT.NOTICE,
-        text: `${why} — retrying in ${(wait / 1000).toFixed(1)}s (${retries}/${MAX_RETRIES}).`
+        text: `${why} — retrying in ${(wait / 1000).toFixed(1)}s (${retries}/${MAX_RETRIES}).`,
+        retry: { attempt: retries, of: MAX_RETRIES } satisfies RetryInfo
       });
       await sleep(wait, signal);
       return true;
@@ -431,7 +462,9 @@ export async function post(cfg: ProviderConfig, plan: RequestPlan, signal: Abort
       if (signal?.aborted) throw err;
       const why = waiting.signal.aborted ? (waiting.signal.reason as Error).message : `Network error (${err.message})`;
       if (await backOff(null, why)) continue;
-      throw waiting.signal.aborted ? waiting.signal.reason : err;
+      throw waiting.signal.aborted
+        ? new ConnectionError(cfg, (waiting.signal.reason as Error).message, 'silent')
+        : new ConnectionError(cfg, err.cause?.message ? `${err.message}: ${err.cause.message}` : err.message);
     } finally {
       clearTimeout(waitTimer);
     }
@@ -449,9 +482,18 @@ export async function post(cfg: ProviderConfig, plan: RequestPlan, signal: Abort
       emit({ type: EVENT.NOTICE, text: `Provider rejected ${culprit.drop}; retrying without it.` });
       continue;
     }
+    // Pictures from tools are extra, like the knobs above: a model that
+    // refuses them (whatever its entry says) answers from the tools' text.
+    // Dropped for the rest of the run, since `disabled` is the run's.
+    if (res.status >= 400 && res.status < 500 && !disabled.has('pictures') && pictureTail(cfg, plan.pictures, disabled)) {
+      disabled.add('pictures');
+      emit({ type: EVENT.NOTICE, text: 'The model can\'t take pictures; continuing without them.' });
+      continue;
+    }
 
     if (TRANSIENT.has(res.status)) {
       if (await backOff(res, `Provider returned ${res.status}`)) continue;
+      throw new ConnectionError(cfg, `${res.status} ${res.statusText}: ${text.slice(0, 500)}`, 'refusing');
     }
 
     // A model with no vision support rejects image content with a 4xx rather
@@ -482,6 +524,22 @@ export async function post(cfg: ProviderConfig, plan: RequestPlan, signal: Abort
 export const streamStallMs = () => Number(process.env.TINYWEBUI_STREAM_STALL_MS) || 300_000;
 
 export class StallError extends Error {}
+
+/**
+ * The model could not be reached, with every retry spent: its server is down,
+ * the address is wrong, or it stopped answering. The message names the model
+ * in words a person can act on; `detail` keeps what actually happened.
+ */
+export class ConnectionError extends Error {
+  detail: string;
+  constructor(cfg: { model: string, baseUrl: string }, detail: string, how: 'unreachable' | 'silent' | 'refusing' = 'unreachable') {
+    let where = cfg.baseUrl;
+    try { where = new URL(cfg.baseUrl).host; } catch { /* not a URL: say it as written */ }
+    const name = cfg.model || where;
+    super(how === 'silent' ? `${name} didn't answer` : how === 'refusing' ? `${name} is unavailable right now` : `Couldn't connect to ${name}`);
+    this.detail = `${detail} (${where})`;
+  }
+}
 
 /** One read of the stream, or a StallError once it has been silent for `ms`. */
 async function readOrStall(reader: ReadableStreamDefaultReader<Uint8Array>, ms: number) {

@@ -230,9 +230,12 @@
                 "enum": [
                   "provider",
                   "off",
+                  "minimal",
                   "low",
                   "medium",
-                  "high"
+                  "high",
+                  "xhigh",
+                  "max"
                 ],
                 "description": "provider: send nothing, so the provider's own default applies (the default)"
               },
@@ -242,9 +245,12 @@
                   "enum": [
                     "provider",
                     "off",
+                    "minimal",
                     "low",
                     "medium",
-                    "high"
+                    "high",
+                    "xhigh",
+                    "max"
                   ]
                 },
                 "uniqueItems": true
@@ -258,6 +264,41 @@
                   "switch"
                 ],
                 "description": "auto: guessed from the endpoint"
+              },
+              "values": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "The word sent for a level in place of its own name, as is (e.g. { \"off\": \"disabled\" } for DeepSeek).",
+                "properties": {
+                  "off": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,40}$"
+                  },
+                  "minimal": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,40}$"
+                  },
+                  "low": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,40}$"
+                  },
+                  "medium": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,40}$"
+                  },
+                  "high": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,40}$"
+                  },
+                  "xhigh": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,40}$"
+                  },
+                  "max": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,40}$"
+                  }
+                }
               }
             }
           },
@@ -501,9 +542,12 @@
                       "enum": [
                         "provider",
                         "off",
+                        "minimal",
                         "low",
                         "medium",
-                        "high"
+                        "high",
+                        "xhigh",
+                        "max"
                       ],
                       "description": "provider: send nothing, so the provider's own default applies (the default)"
                     },
@@ -513,9 +557,12 @@
                         "enum": [
                           "provider",
                           "off",
+                          "minimal",
                           "low",
                           "medium",
-                          "high"
+                          "high",
+                          "xhigh",
+                          "max"
                         ]
                       },
                       "uniqueItems": true
@@ -529,6 +576,41 @@
                         "switch"
                       ],
                       "description": "auto: guessed from the endpoint"
+                    },
+                    "values": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "The word sent for a level in place of its own name, as is (e.g. { \"off\": \"disabled\" } for DeepSeek).",
+                      "properties": {
+                        "off": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_-]{1,40}$"
+                        },
+                        "minimal": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_-]{1,40}$"
+                        },
+                        "low": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_-]{1,40}$"
+                        },
+                        "medium": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_-]{1,40}$"
+                        },
+                        "high": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_-]{1,40}$"
+                        },
+                        "xhigh": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_-]{1,40}$"
+                        },
+                        "max": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_-]{1,40}$"
+                        }
+                      }
                     }
                   }
                 },
@@ -661,11 +743,40 @@
       "type": "array",
       "x-change": "editable (UI writes it back here)"
     },
+    "assistantEnabled": {
+      "type": "boolean",
+      "x-change": "editable (UI writes it back here)"
+    },
+    "assistantModel": {
+      "type": "string",
+      "x-change": "editable (UI writes it back here)"
+    },
+    "assistantPrompt": {
+      "type": "string",
+      "x-change": "editable (UI writes it back here)"
+    },
+    "assistantReplyPass": {
+      "type": "boolean",
+      "x-change": "editable (UI writes it back here)"
+    },
+    "assistantNoEmDashes": {
+      "type": "boolean",
+      "x-change": "editable (UI writes it back here)"
+    },
+    "assistantScreenshots": {
+      "type": "boolean",
+      "x-change": "editable (UI writes it back here)"
+    },
+    "assistantCheckIn": {
+      "type": "string",
+      "x-change": "editable (UI writes it back here)"
+    },
     "authMode": {
       "enum": [
         "local",
         "multiuser",
-        "trusted-header"
+        "trusted-header",
+        "oidc"
       ],
       "x-change": "file-only"
     },
@@ -720,6 +831,54 @@
       "type": "string",
       "x-change": "file-only"
     },
+    "oidcIssuer": {
+      "type": "string",
+      "x-change": "file-only"
+    },
+    "oidcClientId": {
+      "type": "string",
+      "x-change": "file-only"
+    },
+    "oidcClientSecret": {
+      "type": "string",
+      "x-change": "file-only"
+    },
+    "oidcRedirectUri": {
+      "type": "string",
+      "x-change": "file-only"
+    },
+    "oidcScopes": {
+      "type": "string",
+      "x-change": "file-only"
+    },
+    "oidcProviderName": {
+      "type": "string",
+      "x-change": "file-only"
+    },
+    "oidcIdClaim": {
+      "type": "string",
+      "x-change": "file-only"
+    },
+    "oidcEmailClaim": {
+      "type": "string",
+      "x-change": "file-only"
+    },
+    "oidcNameClaim": {
+      "type": "string",
+      "x-change": "file-only"
+    },
+    "oidcGroupsClaim": {
+      "type": "string",
+      "x-change": "file-only"
+    },
+    "oidcRoleGroups": {
+      "type": "object",
+      "x-change": "file-only"
+    },
+    "oidcAllowedGroups": {
+      "type": "array",
+      "x-change": "file-only"
+    },
     "logoutUrl": {
       "type": "string",
       "x-change": "file-only"
@@ -742,6 +901,10 @@
     },
     "frozen": {
       "type": "boolean",
+      "x-change": "file-only"
+    },
+    "imageGeneration": {
+      "type": "object",
       "x-change": "file-only"
     },
     "retrieval": {

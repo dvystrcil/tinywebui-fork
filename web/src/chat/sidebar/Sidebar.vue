@@ -1,10 +1,12 @@
 <script setup lang="ts">
 /**
- * The chat-history sidebar: new chat, search and files, the chronological
- * list grouped by folder and day, the full-text search that swaps in over it,
- * the account button (settings, log out) pinned at the bottom, a draggable
- * width, and on a phone the drawer it lives in. Everything that configures
- * the app lives in the settings dialog, so the sidebar stays about chats.
+ * The chat-history sidebar, top to bottom: the brand row (search, collapse),
+ * New chat, a Chats | Assistants switch for which list shows, the list itself
+ * (folders and days, or the full-text search that swaps in over it), and a
+ * foot with the pages about your own things -- Files, MCP -- over
+ * the account button (settings, log out). A draggable width, and on a phone
+ * the drawer it lives in. Everything that configures the app lives in the
+ * settings dialog, so the sidebar stays about chats.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { FEATURE } from '../../../../shared/features.ts';
@@ -15,6 +17,9 @@ import { useChat } from '../../stores/chat.ts';
 import { usePanels, PANEL } from '../../stores/panels.ts';
 import { useUi } from '../../stores/ui.ts';
 import { useAdmin } from '../../stores/admin.ts';
+import { useAssistant } from '../../stores/assistant.ts';
+import AssistantList from '../assistant/AssistantList.vue';
+import AssistantDialog from '../assistant/AssistantDialog.vue';
 import Icon from '../../ui/Icon.vue';
 import Popover from '../../ui/Popover.vue';
 import ChatItem from './ChatItem.vue';
@@ -38,7 +43,25 @@ const folderMenu = ref<string | null>(null);
 // Picking a chat or New is a way out of any open panel, unless it holds
 // unsaved edits the person chose to keep.
 const openChat = (id: string) => { if (panels.closeAll()) chat.openChat(id); };
-const newChat = () => { if (panels.closeAll()) chat.newChat(); };
+const newChat = () => { if (panels.closeAll()) { ui.sideView = 'chats'; chat.newChat(); } };
+
+/* ---------- assistants ---------- */
+
+const assistant = useAssistant();
+const showAssistants = computed(() => assistant.enabled && ui.sideView === 'assistants');
+const openAssistant = (id: string) => { if (panels.closeAll()) { void assistant.open(id); ui.closeDrawer(); } };
+/** The assistant being made (id null) or changed, in its dialog. */
+const assistantDialog = ref<{ id: string | null } | null>(null);
+function assistantSaved(id: string) {
+  const isNew = !assistantDialog.value?.id;
+  assistantDialog.value = null;
+  if (isNew) openAssistant(id);
+}
+// Threads are not in the chat list, but a check-in may have posted into one whenever the list changes (every load and poll).
+watch(() => chats.chats, () => { void assistant.refresh(); }, { immediate: true });
+// A thread opened any way at all (a link, a reload) is where you are: the list shows the assistants.
+watch(() => chat.messenger, (on) => { if (on) ui.sideView = 'assistants'; }, { immediate: true });
+watch(() => assistant.enabled, (on) => { if (!on) ui.sideView = 'chats'; });
 /** A folder is a place to work in, not only to file into: a chat can start there. */
 function newChatIn(folder: string) {
   folderMenu.value = null;
@@ -109,14 +132,6 @@ function bucketOf(updatedAt: number, now: number) {
 
 type Row = { kind: 'heading', key: string, label: string } | { kind: 'chat', key: string, chat: ChatRow, depth: number };
 type Group = { folder: string | null, rows: Row[], count: number };
-
-// A chat not yet sent is not in the list: a row for it would appear, then
-// vanish when it is sent or left, moving everything under it. New chat
-// itself is what shows you are there.
-const isDraft = computed(() => !chat.chatId && !chat.loading);
-// Files and MCP sit over the chat, so while one is open it is where you are, not the chat.
-const pageOpen = computed(() => panels.open === PANEL.FILES || panels.open === PANEL.MCP);
-const onNewChat = computed(() => isDraft.value && !pageOpen.value);
 
 // Pinned chats leave their folder and day for a section of their own above
 // the folders, most recently pinned first; their forks stay where they were.
@@ -195,6 +210,8 @@ const folderGroups = computed(() => groups.value.filter((g): g is Group & { fold
 const looseRows = computed(() => groups.value.find((g) => g.folder === null)?.rows ?? []);
 const canFolder = computed(() => session.can(FEATURE.FOLDERS));
 const empty = computed(() => !chats.chats.length && !chats.folders.length);
+// Files and MCP sit over the chat, so while one is open it is where you are, not the chat.
+const pageOpen = computed(() => panels.open === PANEL.FILES || panels.open === PANEL.MCP);
 const currentId = computed(() => (pageOpen.value ? null : chat.loading || chat.chatId));
 
 function toggleFolder(folder: string, e: Event) {
@@ -345,27 +362,30 @@ function rowKey(e: KeyboardEvent, go: () => void) {
         <Icon name="sidebar" />
       </button>
     </div>
+    <button id="new" ref="newEl" class="side-new" type="button" @click="newChat"><Icon name="plus" /><span>New chat</span></button>
+    <!-- Which list the sidebar shows; the chat or thread on screen is marked in the list itself. -->
+    <div v-if="assistant.enabled" class="side-tabs" role="tablist" aria-label="Show">
+      <button class="side-tab" type="button" role="tab" :class="{ on: !showAssistants }" :aria-selected="!showAssistants"
+              @click="ui.sideView = 'chats'">Chats</button>
+      <button id="open-assistants" class="side-tab" type="button" role="tab" :class="{ on: showAssistants }" :aria-selected="showAssistants"
+              @click="ui.sideView = 'assistants'">
+        Assistants
+        <span v-if="assistant.unreadCount && !showAssistants" class="adm-badge" :title="`${assistant.unreadCount} with something new`"
+              :aria-label="`${assistant.unreadCount} new`">{{ assistant.unreadCount }}</span>
+      </button>
+    </div>
     <div class="side-scroll">
-      <nav class="nav">
-        <div v-if="showSearch" class="search-row nav-item">
+      <nav v-if="showSearch" class="nav">
+        <div class="search-row nav-item">
           <Icon name="search" />
           <input id="chatSearch" ref="searchEl" v-model="q" type="search" placeholder="Search chats" aria-label="Search chats"
                  autocomplete="off" spellcheck="false" @keydown="onSearchKey" @blur="onSearchBlur">
           <button v-if="chats.query" id="chatSearchClear" class="x" type="button" aria-label="Clear search" @click="clearSearch">×</button>
         </div>
-        <button id="new" ref="newEl" class="nav-item" type="button" :class="{ active: onNewChat }"
-                :aria-current="onNewChat ? 'page' : undefined" @click="newChat"><Icon name="new" /><span>New chat</span></button>
-        <button v-if="showFiles" id="toggle-files" class="nav-item" type="button"
-                :class="{ active: panels.open === PANEL.FILES }" @click="panels.toggle(PANEL.FILES)">
-          <Icon name="files" /><span>Files</span>
-        </button>
-        <button v-if="showMcp" id="toggle-mcp" class="nav-item" type="button"
-                :class="{ active: panels.open === PANEL.MCP }" @click="panels.toggle(PANEL.MCP)">
-          <Icon name="mcp" /><span>MCP</span>
-        </button>
       </nav>
       <div id="chats">
-        <template v-if="searching">
+        <AssistantList v-if="showAssistants && !searching" @open="openAssistant" @create="assistantDialog = { id: null }" />
+        <template v-else-if="searching">
           <div class="side-label" role="status">
             <span>{{ chats.pending ? 'Searching…' : 'Search results' }}</span>
             <span v-if="chats.pending" class="side-spinner" aria-hidden="true" />
@@ -455,7 +475,17 @@ function rowKey(e: KeyboardEvent, go: () => void) {
         </template>
       </div>
     </div>
-    <div v-if="showAccount" ref="accountEl" class="side-foot">
+    <div v-if="showAccount || showFiles || showMcp" ref="accountEl" class="side-foot">
+      <button v-if="showFiles" id="toggle-files" class="nav-item" type="button"
+              :class="{ active: panels.open === PANEL.FILES }" :aria-current="panels.open === PANEL.FILES ? 'page' : undefined"
+              @click="panels.toggle(PANEL.FILES)">
+        <Icon name="files" /><span>Files</span>
+      </button>
+      <button v-if="showMcp" id="toggle-mcp" class="nav-item" type="button"
+              :class="{ active: panels.open === PANEL.MCP }" :aria-current="panels.open === PANEL.MCP ? 'page' : undefined"
+              @click="panels.toggle(PANEL.MCP)">
+        <Icon name="mcp" /><span>MCP</span>
+      </button>
       <Popover v-if="accountOpen" ref="accountPop" side="left" class="account-menu" aria-label="Account">
         <!-- The button already names you; only an email it does not show is worth a line here. -->
         <div v-if="user?.name && user.email" class="account-who">
@@ -470,7 +500,7 @@ function rowKey(e: KeyboardEvent, go: () => void) {
           <Icon name="logout" /><span class="pop-name">Log out</span>
         </button>
       </Popover>
-      <button id="account" ref="accountBtn" class="nav-item account-btn" type="button"
+      <button v-if="showAccount" id="account" ref="accountBtn" class="nav-item account-btn" type="button"
               :class="{ active: accountOpen || (!hasMenu && panels.sections.some((s) => s.panel === panels.open)) }"
               :aria-haspopup="hasMenu ? 'menu' : undefined" :aria-expanded="hasMenu ? accountOpen : undefined"
               :aria-label="hasMenu ? `Account: ${accountName}` : 'Settings'" @click="onAccount">
@@ -482,6 +512,7 @@ function rowKey(e: KeyboardEvent, go: () => void) {
     </div>
     <div id="side-resize" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize chat history"
          title="Drag to resize, double-click to reset" @pointerdown="startResize" @dblclick="resetSideWidth" @keydown="resizeKey" />
+    <AssistantDialog v-if="assistantDialog" :id="assistantDialog.id" @close="assistantDialog = null" @saved="assistantSaved" />
     <FolderDialog v-if="folderDialog" :folder="folderDialog.folder" :mode="folderDialog.mode" @close="folderDialog = undefined" />
   </aside>
 </template>
