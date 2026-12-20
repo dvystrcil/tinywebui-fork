@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { ASSISTANT_KIND, REACT, TINY_ID, resolveAssistant, toolAllowed, approvalPolicy, type ResolvedAssistant } from '../assistant/assistant.ts';
 import { runChat } from './llm.ts';
-import { effectiveConfig, findEntry, judgeConfig, mcpServersOf, thinkingFor, usesTools } from '../config/models.ts';
+import { effectiveConfig, findEntry, judgeConfig, mcpServersOf, takesImages, thinkingFor, usesTools } from '../config/models.ts';
 import { claimGroundingHook } from './claim_grounding.ts';
 import { roleSettingsFor } from '../access/policy.ts';
 import { logger } from '../log.ts';
-import { EVENT } from '../../shared/events.ts';
+import { EVENT, ERROR_KIND } from '../../shared/events.ts';
+import { ConnectionError } from '../harness/provider.ts';
 import { AUX_KIND, CORPUS, type Store } from '../store/index.ts';
 import { writeTitle } from '../harness/title.ts';
 import type { ChatRow, QuestionStatus } from '../store/chats.ts';
@@ -112,10 +114,26 @@ export function createRuns(app: RunsApp) {
   const announceQueue = (chatId: string) => runs.get(chatId)?.emit({ type: EVENT.QUEUE, items: store.chats.listQueued(chatId) });
 
   /**
+   * The assistant a chat is a thread with, resolved against the live config;
+   * null for an ordinary chat. A thread whose assistant is gone (deleted
+   * since) is an ordinary chat again; one from before assistant_id is Tiny's.
+   */
+  function assistantOf(chatId: string): ResolvedAssistant | null {
+    const row = store.chats.byId(chatId);
+    if (row?.kind !== ASSISTANT_KIND) return null;
+    const found = store.assistants.byId(row.assistant_id ?? TINY_ID);
+    return found ? resolveAssistant(found, app.cfg) : null;
+  }
+
+  /**
    * `lead` is a queued follow-up that starts this run: stored after baseCount
    * and sent as an event, so a live view and a reload each show it once.
    */
   function start({ chat, tools, onFinish, historyFromSeq = null, unattended = false, model = null, lead = null, instructions = null, thinking = null, role = null, titleFrom = null }: RunOptions): Run {
+    // An assistant answers with the model its definition (or the workspace's assistantModel) names, whatever was picked.
+    const persona = assistantOf(chat.id);
+    const picked = model;
+    if (persona?.model) model = persona.model;
     const run: Run = {
       events: [],
       subs: new Set(),
@@ -184,8 +202,10 @@ export function createRuns(app: RunsApp) {
 
     emit({ type: EVENT.CHAT, id: chat.id, title: chat.title });
     // The chat keeps the model its turn ran on, so a later pick elsewhere or a
-    // new default does not move it (modelFor reads it back).
-    if (model) store.chats.setModel(chat.id, model);
+    // new default does not move it (modelFor reads it back). An assistant's
+    // own model is its definition's, not the thread's: kept, it would outlive
+    // a change to the assistant.
+    if (picked && !persona?.model) store.chats.setModel(chat.id, picked);
     if (lead != null) {
       store.messages.add(chat.id, { role: 'user', content: lead });
       emit({ type: EVENT.USER, content: lead });
@@ -227,29 +247,41 @@ export function createRuns(app: RunsApp) {
         // The role's settings for this model are looked up by its catalog id, which is how the role editor names it.
         const entry = findEntry(app.cfg, model ?? app.cfg.model);
         const modelId = entry?.id ?? model ?? app.cfg.model;
-        const base = { ...effectiveConfig(app.cfg, model, roleSettingsFor(app.cfg, role, modelId)), thinkingLevel: think?.level ?? null, thinkingSend: think?.send };
+        const base = { ...effectiveConfig(app.cfg, model, roleSettingsFor(app.cfg, role, modelId)), thinkingLevel: think?.level ?? null, thinkingSend: think?.send, thinkingValue: think?.value ?? null,
+          // Whether tools' pictures may reach this model; a model that turns out to refuse them anyway is handled in post().
+          images: takesImages(entry) };
         if (titleFrom?.trim() && base.autoTitle !== false) titling = nameChat(base, titleFrom);
         // Read now, not from the row the run started with: a chat moved into a
         // folder, or a folder's prompt edited, counts from the next turn on.
         // The folder's comes last, as the most specific of the three.
         const row = store.chats.byId(chat.id);
         const folderPrompt = row ? store.chats.folderPromptFor(row) : '';
+        // Read again, not from when the run was asked for: an edit saved meanwhile counts.
+        const assistant = assistantOf(chat.id);
+        // Turned off in settings: its threads stay, but nothing new runs in them.
+        if (assistant && app.cfg.assistantEnabled === false) throw new Error('Assistants are turned off in settings.');
         const cfg = { ...base, systemPrompt: [
           base.systemPrompt,
+          assistant?.prompt ?? '',
           instructions ? `The user's own instructions:\n${instructions}` : '',
           folderPrompt ? `This chat is in the user's folder "${row?.folder}". Instructions for the chats in it:\n${folderPrompt}` : ''
         ].filter(Boolean).join('\n\n') };
-        // A model its admin set to no tools gets none, whatever the person's role allows;
-        // one scoped to some MCP servers gets only their tools, plus the built-ins.
-        // ...and a person's own composer switches for this workspace (the model's
+        // A model its admin set to no tools gets none, whatever the person's role allows.
+        // react is an assistant thread's alone; an assistant gets only the tools it names.
+        // A model scoped to some MCP servers gets only their tools, plus the built-ins,
+        // and a person's own composer switches for this workspace (the model's
         // catalog id) narrow it further, for their turns.
+        const serverOf = (name: string) => app.hub.serverOf(name);
         const off = chat.user_id ? store.users.mcpOff(chat.user_id, modelId) : [];
         const scope = mcpServersOf(entry);
         const mcpServers = !off.length ? scope : (scope ?? Object.keys(app.hub.servers)).filter((s) => !off.includes(s));
-        const offered = !usesTools(entry) ? [] : !mcpServers ? tools : tools.filter((t) => {
-          const server = app.hub.serverOf(t.function.name);
-          return server === null || mcpServers.includes(server);
-        });
+        const offered = usesTools(entry)
+          ? tools.filter((t) => (assistant ? toolAllowed(assistant.tools, t.function.name, serverOf) : t.function.name !== REACT))
+            .filter((t) => {
+              if (!mcpServers) return true;
+              const server = serverOf(t.function.name);
+              return server === null || mcpServers.includes(server);
+            }) : [];
         // The entry's claim grounding verifier (claim_grounding.ts): its judge
         // resolved from the app's config, so nothing of this chat's entry leaks into it.
         const settings = entry?.claimGroundingVerifier;
@@ -258,9 +290,18 @@ export function createRuns(app: RunsApp) {
           judge: () => (settings ? judgeConfig(app.cfg, settings.judgeModel) : null),
           onUsage: (judgeModel, usage) => store.usage.addAuxiliary(chat.id, { kind: AUX_KIND.CLAIM_CHECK, model: judgeModel, usage })
         });
-        await runChat({ cfg, entryId: entry?.id ?? null, chatId: chat.id, store, tools: offered, mcpServers, hub: app.hub, emit, signal: run.ac.signal, historyFromSeq, unattended, approve, takeInput, askUser, hooks: verify ? { afterAnswer: [verify] } : {} });
+        await runChat({
+          cfg, entryId: entry?.id ?? null, chatId: chat.id, store, tools: offered, mcpServers, hub: app.hub, emit, signal: run.ac.signal, historyFromSeq, unattended, approve, takeInput, askUser,
+          hooks: verify ? { afterAnswer: [verify] } : {},
+          assistant: assistant && {
+            policy: approvalPolicy(assistant.approval, app.hub), screenshots: assistant.screenshots, plain: assistant.plain,
+            replyPass: assistant.replyPass, persona: assistant.memory === 'own' ? assistant.id : null
+          }
+        });
       } catch (err) {
-        emit({ type: EVENT.ERROR, error: run.ac.signal.aborted ? 'Stopped.' : err.message });
+        emit(run.ac.signal.aborted ? { type: EVENT.ERROR, error: 'Stopped.', kind: ERROR_KIND.STOPPED }
+          : err instanceof ConnectionError ? { type: EVENT.ERROR, error: err.message, detail: err.detail, kind: ERROR_KIND.CONNECTION }
+            : { type: EVENT.ERROR, error: err.message });
       } finally {
         // A title still on its way gets a moment, so it lands in this stream;
         // never after a stop, which should end at once. Later, the sidebar's poll picks it up.
@@ -284,9 +325,12 @@ export function createRuns(app: RunsApp) {
           // (already checked by its route) is the one the follow-up was sent under.
           start({ chat, tools, model: store.chats.byId(chat.id)?.model ?? model, lead: next.content, instructions, thinking, role });
         }
+        // What an automation's record keeps: the error with what lay under it, as nobody watched it happen.
+        const failed = run.events.find((event) => event.type === EVENT.ERROR);
+        const why = failed && [failed.error, failed.detail].filter(Boolean).join(': ');
         try { onFinish?.({
           ok,
-          error: (run.events.find((event) => event.type === EVENT.ERROR)?.error as string | undefined) || (run.ac.signal.aborted ? 'Stopped.' : null),
+          error: (why as string | undefined) || (run.ac.signal.aborted ? 'Stopped.' : null),
           result: store.messages.list(chat.id).slice(run.baseCount).filter((m) => m.role === 'assistant').at(-1)?.content || ''
         }); } catch { /* a run observer cannot disrupt chat teardown */ }
         for (const sub of run.subs) { try { sub.end(); } catch { /* already gone */ } }
