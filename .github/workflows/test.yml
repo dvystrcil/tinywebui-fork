@@ -22,7 +22,12 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # onnxruntime-node's postinstall downloads CUDA libraries from nuget.org.
+      # It is optional, so when that fails npm leaves it out and still exits 0,
+      # and the hybrid check below fails. The CPU binary is in the npm package.
       - run: npm ci
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
       - run: npm test
       # The page is compiled by Vite; a template that does not build fails here.
       - run: npm run build:web
