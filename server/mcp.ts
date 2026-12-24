@@ -215,6 +215,37 @@ function describe(err: Error): string {
   return why && !err.message.includes(why) ? `${err.message} (${why})` : err.message;
 }
 
+// The whole message must say the session itself is gone ("Invalid or expired
+// session ID: 5f0c", "Session not found"), with nothing else around it.
+const SESSION = String.raw`(?:mcp[- ])?session(?:[- ]id)?`;
+const SESSION_ID = String.raw`["'(]?[\w.:-]*\d[\w.:-]*["')]?`;
+const GONE = '(?:invalid|expired|unknown|not found)';
+const SESSION_GONE = new RegExp(
+  `^(?:bad request: )?(?:(?:${GONE}(?: or ${GONE})*|no valid) ${SESSION}(?: provided)?(?::? ${SESSION_ID})?`
+  + `|${SESSION}(?::? ${SESSION_ID})? (?:is |has |was )?${GONE}(?: or ${GONE})*(?:: ${SESSION_ID})?)[.!]?$`, 'i');
+const INVALID_PARAMS = -32602;
+
+/**
+ * True when the server refused a request because it no longer knows the
+ * session, so the request never ran and is safe to send again, whatever it
+ * does. The spec's answer is 404; some servers answer 400 with a JSON-RPC
+ * error that says so. Any other 400 is false, also one that only mentions a
+ * session: that request may have been looked at. StreamableHTTPError carries
+ * no parsed body, only the status and the body's text inside its message.
+ */
+function sessionExpired(err: unknown): boolean {
+  if (!(err instanceof StreamableHTTPError)) return false;
+  if (err.code === 404) return true;
+  const start = err.message.indexOf('{');
+  if (err.code !== 400 || start < 0) return false;
+  try {
+    const { error } = JSON.parse(err.message.slice(start));
+    const text = error?.message;
+    // Such an answer is short; the length check keeps the pattern off a huge one.
+    return error?.code !== INVALID_PARAMS && typeof text === 'string' && text.length < 300 && SESSION_GONE.test(text.trim());
+  } catch { return false; }
+}
+
 /** A content block flattened to text: a tool message can carry nothing else. */
 function part(c: any): string {
   if (c.type === 'text') return c.text;
@@ -761,7 +792,7 @@ export class McpHub {
       pending = (async () => {
         try { await old?.close(); } catch { /* already gone */ }
         const client = await this.open(name, this.servers[name]);
-        await this.refreshHints(name, client);
+        await this.refreshHints(name, client, false);
         return client;
       })().finally(() => this.reconnecting.delete(name));
       this.reconnecting.set(name, pending);
@@ -841,9 +872,12 @@ export class McpHub {
    * chat its prompt cache without anyone asking, and Reconnect on the MCP
    * page (reload) rebuilds it on purpose. A tool that has gone loses its
    * hints, so a call to it asks first. If the list cannot be read, the old
-   * hints stand, as they did before hints were re-read at all.
+   * hints stand, as they did before hints were re-read at all. A server that
+   * no longer knows the session is reconnected once, which reads them on the
+   * new one; reconnect itself passes `mayReconnect` false, or it would wait
+   * for itself.
    */
-  async refreshHints(name: string, client: Client): Promise<void> {
+  async refreshHints(name: string, client: Client, mayReconnect = true): Promise<void> {
     let tools;
     // Stamped before the read, so a server that cannot answer is not asked
     // again by every call in the next hintTtlMs.
@@ -853,8 +887,18 @@ export class McpHub {
       // land on a pooled socket to the old pod ("other side closed"), and
       // tools/list changes nothing, so asking twice is harmless.
       try { ({ tools } = await client.listTools()); }
-      catch { ({ tools } = await client.listTools()); }
+      catch (err) {
+        if (sessionExpired(err)) throw err; // the same session gets the same answer
+        ({ tools } = await client.listTools());
+      }
     } catch (err) {
+      if (mayReconnect && sessionExpired(err)) {
+        // Already replaced: whoever did that read the hints too.
+        if (this.clients.get(name) !== client && !this.reconnecting.has(name)) return;
+        try { await this.reconnect(name); }
+        catch (down) { log.warn(`${name}: it forgot this session and did not reconnect (${describe(down)}); keeping the tool hints it had`); }
+        return;
+      }
       log.warn(`${name}: its tool list could not be read again (${describe(err)}); keeping the tool hints it had`);
       return;
     }
@@ -1108,14 +1152,14 @@ export class McpHub {
       // Died during the call. Reconnect for whatever comes next, but only
       // repeat this call when doing it twice is harmless -- a write may
       // already have happened before the connection dropped. A server that
-      // no longer knows the session (404: restarted, redeployed) never ran
+      // no longer knows the session (sessionExpired: restarted, redeployed) never ran
       // the call and never closes the connection, so it is not marked dead:
-      // without reconnecting here every later call would get 404 too.
-      const expired = err instanceof StreamableHTTPError && err.code === 404;
+      // without reconnecting here every later call would be refused too.
+      const expired = sessionExpired(err);
       if (!expired && !this.dead.has(route.server)) return `Error calling ${flatName}: ${err.message}`;
       let fresh;
       try {
-        // Calls that hit the same 404 share one reconnect; one that lands
+        // Calls refused the same way share one reconnect; one that lands
         // after it finished uses the new connection rather than replacing it.
         // A reconnect still under way is awaited even if its client is already
         // in place, so its re-read hints are in before anything is re-sent.
@@ -1161,11 +1205,11 @@ export class McpHub {
       // The server answered with an error: the connection is fine.
       if (err instanceof McpError) return `Error calling ${flatName}: ${err.message}`;
       // No answer: this connection is done; the next call opens a fresh one.
-      // A server that no longer knows the session (404: restarted, expired)
+      // A server that no longer knows the session (sessionExpired: restarted, expired)
       // never ran the call, so repeating it is always safe. Anything else
       // follows the shared connection's rule: repeat only what is harmless.
       this.retire(route.server, client);
-      const expired = err instanceof StreamableHTTPError && err.code === 404;
+      const expired = sessionExpired(err);
       if (!expired && !this.isIdempotent(flatName)) {
         return `Error calling ${flatName}: the connection to "${route.server}" closed during this call (${err.message}).`
           + ' It may or may not have taken effect; check before repeating it.';

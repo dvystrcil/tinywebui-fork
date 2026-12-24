@@ -13,9 +13,13 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
  * `stateless` serves every request on a fresh server with no session, as
  * the Go servers with `Stateless: true` do (homelab#755): a restart is
  * invisible to the client, because there is no session to forget.
+ * `rejects(message)` sees every request that carries a session id and may
+ * return { status, body } to refuse it before the server does, as a server
+ * whose answer to a bad request is not the spec's would. `forgotten(id, message)`
+ * is the same for a session the server does not know (default: a bare 404).
  * Returns { url, calls, requests, sessions, dropSession(id), failNext(status), close() }.
  */
-export async function startMcpHttpServer({ header = 'x-user', setup, port: wanted = 0, stateless = false } = {}) {
+export async function startMcpHttpServer({ header = 'x-user', setup, port: wanted = 0, stateless = false, rejects, forgotten } = {}) {
   const calls = [];     // { tool, identity, sessionId }
   const requests = [];  // { method, identity, sessionId }
   const sessions = new Map(); // id -> transport
@@ -44,6 +48,9 @@ export async function startMcpHttpServer({ header = 'x-user', setup, port: wante
     const sessionId = req.headers['mcp-session-id'];
     requests.push({ method: parsed?.method ?? req.method, identity: req.headers[header] ?? null, sessionId: sessionId ?? null });
     if (failing && sessionId) { const status = failing; failing = null; res.writeHead(status).end(); return; }
+    const refuse = ({ status, body: answer }) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(answer));
+    const refused = sessionId && rejects?.(parsed);
+    if (refused) { refuse(refused); return; }
     if (stateless) {
       // No GET stream and no sessions: just one request, one answer.
       if (req.method !== 'POST') { res.writeHead(405).end(); return; }
@@ -55,6 +62,7 @@ export async function startMcpHttpServer({ header = 'x-user', setup, port: wante
     }
     let transport = sessionId ? sessions.get(sessionId) : undefined;
     if (!transport) {
+      if (sessionId && forgotten) { refuse(forgotten(sessionId, parsed)); return; }
       if (sessionId) { res.writeHead(404).end(); return; }
       transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
