@@ -81,6 +81,9 @@ function declared(selector, prop) {
   for (const [, selectors, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     if (selectors.split(',').some((s) => s.trim() === selector)) value = declarations(body)[prop] ?? value;
   }
+  // A state rule that does not set it leaves the plain control's.
+  const plain = selector.replace(/ input:checked \+|\[aria-checked="true"\]/, '');
+  if (!value && plain !== selector) return declared(plain, prop);
   assert.ok(value, `${selector} sets ${prop}`);
   return value;
 }
@@ -137,4 +140,20 @@ for (const [mode, vars] of Object.entries(THEMES)) {
       }
     });
   }
+}
+
+// A theme sets its own palette, so a fixed white thumb can vanish on its grey.
+const themeFile = (id) => readFileSync(new URL(`../web/public/themes/${id}/${id}.css`, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const palettes = (id) => [...themeFile(id).matchAll(/:root\[data-theme="[\w-]+"\]\s*\{([^}]*)\}/g)].map((m) => declarations(m[1])).filter((d) => d['--bg']);
+const PALETTES = {
+  'a dark theme with a pale grey': { ...THEMES.dark, '--bg': '#121212', '--faint': '#a8a8a8' },
+  ...Object.fromEntries(['fall-fairy', 'cyber-grid'].flatMap((id) => palettes(id).map((p, i) => [`${id}${i ? ', dark' : ''}`, { ...light, ...p }])))
+};
+for (const [name, vars] of Object.entries(PALETTES)) {
+  test(`${name}: a switch's thumb stands out from its track, off and on`, () => {
+    for (const s of SWITCHES) {
+      reaches3(color(declared(s.thumb, 'background'), vars), color(declared(s.track, 'background'), vars), `${s.track}, off`);
+      reaches3(color(declared(s.thumbOn, 'background'), vars), color(declared(s.on, 'background'), vars), `${s.track}, on`);
+    }
+  });
 }
