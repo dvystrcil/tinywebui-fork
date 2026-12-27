@@ -13,7 +13,9 @@ const meta = computed(() => {
   if (s.state === 'waiting') return 'waiting for you';
   if (s.state !== 'done') return s.state;
   // Under a tenth of a second is replayed events landing together, not a timing.
-  return s.startedAt && s.endedAt && s.endedAt - s.startedAt >= 100 ? `${((s.endedAt - s.startedAt) / 1000).toFixed(1)}s` : '';
+  const took = s.startedAt && s.endedAt && s.endedAt - s.startedAt >= 100 ? `${((s.endedAt - s.startedAt) / 1000).toFixed(1)}s` : '';
+  // In words too: the red dot and name alone say nothing to someone who cannot see red.
+  return [s.error ? 'failed' : '', took].filter(Boolean).join(' · ');
 });
 </script>
 

@@ -12,6 +12,8 @@ import { computed, ref } from 'vue';
 import { api } from '../../core/api.ts';
 import { PANEL } from '../../stores/panels.ts';
 import { usePanel } from '../usePanel.ts';
+import { createSeries } from './series.ts';
+import UsageBars from './UsageBars.vue';
 import type { AttributionTotal, DayUsage, UsageReply, UsageStatistics } from '../../../../shared/api.ts';
 
 type ModelTotal = { model: string, in: number, out: number, cached: number, requests: number };
@@ -39,14 +41,7 @@ function money(v: number | null | undefined) {
   return `$${v.toFixed(Math.min(8, Math.max(2, 1 - Math.floor(Math.log10(a)))))}`;
 }
 
-// A model keeps its colour for the whole session, at every drill-down level
-// and whatever the filter, in the chart palette's fixed order.
-const SERIES = 8;
-const colors = new Map<string, number>();
-function colorFor(model: string) {
-  if (!colors.has(model)) colors.set(model, colors.size % SERIES + 1);
-  return `var(--chart-${colors.get(model)})`;
-}
+const series = createSeries();
 
 function sumModels(rows: Day[]): ModelTotal[] {
   const totals = new Map<string, ModelTotal>();
@@ -115,7 +110,7 @@ const buckets = computed(() => {
     const label = level.value === 'year' ? key : level.value === 'month' ? MONTHS[Number(key.slice(5)) - 1] as string : String(Number(key.slice(8)));
     const total = m.reduce((n, x) => n + x.in + x.out, 0);
     const title = [`${crumbLabel(key)}: ${fmt(total)} tokens`, ...m.map((x) => `${x.model}: ${fmt(x.in)} in, ${fmt(x.out)} out`)].join('\n');
-    return { key, label, models: m, total, title };
+    return { key, name: crumbLabel(key), label, models: m, total, title };
   }).sort((a, b) => a.key.localeCompare(b.key));
 });
 const maxBucket = computed(() => Math.max(...buckets.value.map((b) => b.total), 1));
@@ -232,6 +227,8 @@ async function load() {
     const data = await api.get<UsageReply>(`/api/usage${q.size ? `?${q}` : ''}`);
     if (mine !== request) return;
     days.value = data.days || [];
+    // Numbered by total use, so the legend reads 1, 2, 3; a model already numbered keeps its own.
+    for (const m of allModels.value) series.number(m.model);
     stats.value = data.statistics || null;
     targets.value = data.statistics?.targets || [];
     path.value = [];
@@ -285,21 +282,8 @@ const { isOpen } = usePanel(PANEL.STATISTICS, { onOpen: load });
         <p class="page-note">
           {{ fmt(scopedTotals.in) }} in · {{ fmt(scopedTotals.out) }} out · {{ fmt(scopedTotals.cached) }} cached{{ canDrill ? ' · select a bar to see its breakdown' : '' }}
         </p>
-        <div class="usage-bars">
-          <component :is="canDrill ? 'button' : 'div'" v-for="b in buckets" :key="b.key" class="usage-bar-row"
-                     :class="{ clickable: canDrill }" :type="canDrill ? 'button' : undefined" :title="b.title"
-                     :aria-label="canDrill ? `Show ${crumbLabel(b.key)}` : undefined" @click="canDrill && (path = [...path, b.key])">
-            <span class="usage-bar-label">{{ b.label }}</span>
-            <span class="usage-bar-track"><span class="usage-bar-fill" :style="{ width: `${Math.max((b.total / maxBucket) * 100, 1)}%` }">
-              <span v-for="m in b.models.filter((x) => x.in || x.out)" :key="m.model" class="usage-bar-seg"
-                    :style="{ flexGrow: m.in + m.out, background: colorFor(m.model) }" />
-            </span></span>
-            <span class="usage-bar-count">{{ fmt(b.total) }}</span>
-          </component>
-        </div>
-        <div v-if="allModels.length > 1" class="legend">
-          <span v-for="m in allModels" :key="m.model" class="legend-item"><span class="legend-swatch" :style="{ background: colorFor(m.model) }" />{{ m.model }}</span>
-        </div>
+        <UsageBars :buckets="buckets" :models="allModels.map((m) => m.model)" :series="series" :max="maxBucket" :can-drill="canDrill"
+                   @drill="path = [...path, $event]" />
       </section>
 
       <section v-if="byModel.length" class="page-section">
@@ -309,7 +293,7 @@ const { isOpen } = usePanel(PANEL.STATISTICS, { onOpen: load });
             <thead><tr><th>Model</th><th class="num">Requests</th><th class="num">Input</th><th class="num">Cached</th><th class="num">Output</th><th class="num">Cost</th></tr></thead>
             <tbody>
               <tr v-for="m in byModel" :key="m.model">
-                <td class="name"><span v-if="byModel.length > 1" class="legend-swatch" :style="{ background: colorFor(m.model) }" />{{ m.model }}</td>
+                <td class="name"><span v-if="byModel.length > 1" class="legend-swatch" :style="{ background: series.color(m.model) }" /><b v-if="byModel.length > 1" class="legend-key">{{ series.number(m.model) }}</b> {{ m.model }}</td>
                 <td class="num">{{ fmt(m.requests) }}</td>
                 <td class="num">{{ fmt(m.in) }}</td>
                 <td class="num">{{ fmt(m.cached) }}</td>

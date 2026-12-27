@@ -202,9 +202,11 @@ The Usage page reads from the top down:
 4. Diagnostics, folded away until asked for: where the tokens went, and why
    the cache missed.
 
-Charts use a fixed, colour-blind-checked palette (`--chart-1` to `--chart-8`),
-never the theme's accent or its error red. A theme can make the accent black,
-and red reads as "something is wrong".
+Charts use a fixed palette (`--chart-1` to `--chart-8`), never the theme's
+accent or its error red. A theme can make the accent black, and red reads as
+"something is wrong". Some pairs in it look alike to a colour-blind reader, and
+a ninth model starts the colours again, so each model also has a number, shown
+in the legend, in the table and on every part of a bar wide enough to hold it.
 
 ### Screen sizes: the room, not the window
 
