@@ -2,7 +2,8 @@
 /**
  * What is staged for the next message (or the question being edited), as cards
  * inside the box: an image as its thumbnail, anything else as its type's icon,
- * name and type. Removing one costs nothing, nothing has been uploaded.
+ * name and type. An image that cannot go is a card like the rest, so its error
+ * is text to read and not only a red edge. Removing one costs nothing, nothing has been uploaded.
  */
 import { computed } from 'vue';
 import { useAttachments, stagedName, type Lane, type Staged } from '../../stores/attachments.ts';
@@ -24,12 +25,12 @@ const detail = (a: Staged) => a.error || [fileKind(stagedName(a)).label, a.file 
 <template>
   <div v-if="staged.length" :id="lane === 'compose' ? 'attachments' : undefined" class="attachments">
     <div v-for="a in staged" :key="a.key" class="attachment-card"
-         :class="{ 'attachment-card-image': a.isImage, 'attachment-card-error': !!a.error }"
+         :class="{ 'attachment-card-image': a.isImage && !a.error, 'attachment-card-error': !!a.error }"
          :title="a.error ? `${stagedName(a)}: ${a.error}` : stagedName(a)">
       <img v-if="a.isImage && a.normalized" class="attachment-thumb" :src="`data:${a.normalized.mime};base64,${a.normalized.data}`" :alt="stagedName(a)">
-      <span v-else-if="a.isImage" class="attachment-thumb" :class="a.error ? 'broken' : 'pending'" />
-      <template v-else>
-        <span class="attachment-card-icon" :data-kind="fileKind(stagedName(a)).icon"><Icon :name="fileKind(stagedName(a)).icon" /></span>
+      <span v-else-if="a.isImage && !a.error" class="attachment-thumb pending" />
+      <template v-if="!a.isImage || a.error">
+        <span v-if="!a.normalized" class="attachment-card-icon" :data-kind="fileKind(stagedName(a)).icon"><Icon :name="fileKind(stagedName(a)).icon" /></span>
         <span class="attachment-card-text">
           <span class="attachment-card-name">{{ stagedName(a) }}</span>
           <span class="attachment-card-detail">{{ detail(a) }}</span>
