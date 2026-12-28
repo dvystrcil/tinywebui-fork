@@ -8,6 +8,9 @@ import { createServer } from 'node:http';
 import { Store } from '../server/store/index.ts';
 import { runChat } from '../server/chat/llm.ts';
 import { modelProblems } from '../server/config/models.ts';
+import { McpHub } from '../server/mcp.ts';
+import { NO_OUTPUT } from '../server/tools/types.ts';
+import { startMcpHttpServer } from './mcp-http-fixture.js';
 
 async function scripted(replies) {
   const seen = [];
@@ -173,6 +176,28 @@ test('an empty result injects nothing', async () => {
     results: { rules__search: '   ' }
   });
   assert.equal(text(lastUser(seen[0])), 'how does the Eye work?');
+});
+
+// The hub never returns '' for an empty result: it says NO_OUTPUT, so that a
+// model that called the tool sees an answer. That text went out as context,
+// with an "added (11 characters)" notice, in every One Ring chat with no
+// campaign (2026-12-27). The next test holds the hub to the same constant.
+test('what the hub returns for an empty result injects nothing, and says nothing', async () => {
+  const { seen, events } = await drive({
+    context: [{ tool: 'rules__search', label: 'Campaign state' }],
+    results: { rules__search: NO_OUTPUT }
+  });
+  assert.equal(text(lastUser(seen[0])), 'how does the Eye work?');
+  assert.deepEqual(notices(events).filter((t) => /Campaign state/.test(t)), []);
+});
+
+test('the hub answers an empty result with NO_OUTPUT', async (t) => {
+  const srv = await startMcpHttpServer({ setup: (s) => s.registerTool('nothing', { description: 'n', annotations: { readOnlyHint: true } },
+    async () => ({ content: [{ type: 'text', text: '' }] })) });
+  const hub = new McpHub({ rules: { url: srv.url } });
+  t.after(async () => { await hub.close(); await srv.close(); });
+  await hub.connect();
+  assert.equal(await hub.call('rules__nothing', {}, {}), NO_OUTPUT);
 });
 
 test('a result over maxChars is cut, and says so', async () => {

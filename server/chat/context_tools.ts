@@ -22,7 +22,7 @@
 import { EVENT } from '../../shared/events.ts';
 import type { ChatMessage, Emit } from '../harness/types.ts';
 import type { MessageRow } from '../store/messages.ts';
-import type { ToolContext } from '../tools/types.ts';
+import { NO_OUTPUT, type ToolContext } from '../tools/types.ts';
 
 export interface ContextTool {
   /** The flat tool name, `<server>__<tool>`. */
@@ -120,7 +120,7 @@ export async function gatherContext({ list, hub, rows, ctx, emit, signal }: {
       continue;
     }
     let body = result.trim();
-    if (!body) continue;
+    if (!body || body === NO_OUTPUT) continue;
     const max = c.maxChars || DEFAULT_MAX_CHARS;
     if (body.length > max) body = `${body.slice(0, max)}\n[cut: ${(body.length - max).toLocaleString('en-US')} more characters not sent]`;
     blocks.push([c.header?.trim(), body].filter(Boolean).join('\n\n'));

@@ -13,7 +13,7 @@ import type { McpServerSpec, McpServers } from './config/config.ts';
 import { alwaysAskProblems } from './config/approval.ts';
 import { isBundled, isBundledSearch, withCurrentFloor } from './config/bundled.ts';
 import type { ToolDef } from './harness/types.ts';
-import type { ToolArgs, ToolContext, ToolHandler } from './tools/types.ts';
+import { NO_OUTPUT, type ToolArgs, type ToolContext, type ToolHandler } from './tools/types.ts';
 import type { McpServerStatus } from '../shared/api.ts';
 import { DISCOVERY_PRINCIPAL, identityProblems, type IdentityClaim } from './access/mcp_identity.ts';
 import { MANIFEST_MIME } from './management.ts';
@@ -1263,7 +1263,7 @@ export class McpHub {
         return [PICTURE_NOTE];
       })
       .join('\n');
-    return res.isError ? `Error: ${text}` : text || '(no output)';
+    return res.isError ? `Error: ${text}` : text || NO_OUTPUT;
   }
 
   async close(): Promise<void> {
