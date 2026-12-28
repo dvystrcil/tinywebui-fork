@@ -9,6 +9,9 @@ import type { Store } from '../store/index.ts';
 
 export type { ToolDef };
 
+/** What the hub returns for an MCP call with no text, so the model that made it sees an answer. */
+export const NO_OUTPUT = '(no output)';
+
 /** A call's arguments as the model wrote them: parsed JSON, nothing checked yet. */
 export type ToolArgs = Record<string, any>;
 
