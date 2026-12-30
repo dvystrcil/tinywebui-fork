@@ -568,6 +568,9 @@ export function createConfigSource(opts: ConfigOptions = {}) {
     : !file ? null : file !== CONFIG_FILE ? resolve(dirname(file), 'tinywebui.secrets.json') : SECRETS_FILE;
   const codeServers = opts.mcpServers || null;
   const locked = new Set(Object.keys(code));
+  // A "${NAME}" key works in the JS config as it does in the JSON file. Read
+  // per load, like the file's; stored secrets belong to the file's keys only.
+  const codeFilled = (): Partial<Config> => applySecrets(code, {});
   let memory: Record<string, any> = {}; // stands in for the file when there is none
   let memorySecrets: Secrets = {};
 
@@ -626,7 +629,7 @@ export function createConfigSource(opts: ConfigOptions = {}) {
         }
       }
     }
-    const cfg: Config = { ...DEFAULTS, ...applySecrets(fromFile, readSecrets()), ...env, ...code };
+    const cfg: Config = { ...DEFAULTS, ...applySecrets(fromFile, readSecrets()), ...env, ...codeFilled() };
     if (fromFile.access !== undefined || code.access !== undefined) cfg.access = mergeAccess(fromFile.access, code.access);
     // Partial retrieval blocks fill in from the defaults rather than replace them.
     // $TINYWEBUI_RETRIEVAL_MODE=lexical is the no-config way to opt out of hybrid.
@@ -667,7 +670,7 @@ export function createConfigSource(opts: ConfigOptions = {}) {
       if (v === undefined) delete current[k]; else current[k] = v;
     }
     // Validate what the files would become before writing them.
-    const problems = configProblems({ ...DEFAULTS, ...applySecrets(current, split.secrets), ...code });
+    const problems = configProblems({ ...DEFAULTS, ...applySecrets(current, split.secrets), ...codeFilled() });
     if (problems.length) throw new ConfigError(problems.join('; '));
     // Secrets first: a key is never lost between the two writes.
     writeSecrets(split.secrets);
