@@ -59,7 +59,7 @@ Secrets come from the environment:
 
 | Variable | What it is |
 | --- | --- |
-| `MODEL_API_KEY` | read by the config above (any name works; it is plain JS) |
+| `MODEL_API_KEY` | read by the config above (any name works; it is plain JS). A key written as `'${NAME}'` is filled from the environment too, connector keys included |
 | `TINYWEBUI_SESSION_SECRET` | signs session cookies; set it so restarts keep sessions (tier 2) |
 | `TINYWEBUI_API_KEY` | alternative to `apiKey` for JSON-only configs (or write `"apiKey": "${NAME}"` in the JSON) |
 

@@ -9,12 +9,12 @@ import { join } from 'node:path';
 import { createConfigSource, configProblems, DEFAULTS } from '../server/config/config.ts';
 import { Store } from '../server/store/index.ts';
 
-const setup = (config) => {
+const setup = (config, code = {}) => {
   const dir = mkdtempSync(join(tmpdir(), 'tinywebui-secrets-'));
   const configFile = join(dir, 'tinywebui.config.json');
   writeFileSync(configFile, JSON.stringify(config));
   const read = (name) => JSON.parse(readFileSync(join(dir, name), 'utf8'));
-  return { dir, configFile, source: createConfigSource({ configFile, mcpServers: {} }), read };
+  return { dir, configFile, source: createConfigSource({ configFile, mcpServers: {}, ...code }), read };
 };
 
 test('the generated session secret goes to the secrets file, not the config', () => {
@@ -47,6 +47,25 @@ test('a reference is filled from the environment, and an unset one is a problem'
   const unset = source.load();
   assert.equal(unset.apiKey, '${TINYWEBUI_TEST_TOP_KEY}');
   assert.ok(configProblems(unset).some((p) => /apiKey refers to \$\{TINYWEBUI_TEST_TOP_KEY\}, which is not set/.test(p)));
+});
+
+// The JS config (tinywebui.config.js) passes its settings as `config`. A
+// reference there used to reach the provider as the literal text "${NAME}".
+test('a reference in a config set in code is filled too, connectors included', () => {
+  const config = {
+    apiKey: '${TINYWEBUI_TEST_CODE_KEY}',
+    connectors: [{ id: 'c', baseUrl: 'http://h/v1', apiKey: '${TINYWEBUI_TEST_CODE_KEY}' }],
+  };
+  const { source, read } = setup({}, { config });
+  process.env.TINYWEBUI_TEST_CODE_KEY = 'sk-env';
+  try {
+    const cfg = source.load();
+    assert.equal(cfg.connectors[0].apiKey, 'sk-env');
+    assert.equal(cfg.apiKey, 'sk-env');
+    assert.deepEqual(read('tinywebui.config.json'), {}, 'the filled key is not written to the config file');
+  } finally { delete process.env.TINYWEBUI_TEST_CODE_KEY; }
+  const problems = configProblems(source.load());
+  assert.ok(problems.some((p) => /connectors\.c\.apiKey refers to \$\{TINYWEBUI_TEST_CODE_KEY\}, which is not set/.test(p)), problems.join('; '));
 });
 
 test('a frozen deployment keeps its keys where they are', () => {
